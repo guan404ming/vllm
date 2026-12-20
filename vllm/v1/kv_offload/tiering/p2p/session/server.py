@@ -242,6 +242,8 @@ class _ServerRequestState:
     # first supply or its fetch and removed at its terminal (finalize /
     # failure / abort).
     outbound: dict[int, _OutboundRequestState] = field(default_factory=dict)
+    # Highest round a fetch or an abort closed; its late lookups add no hits.
+    closed_round: int = -1
     # Raw inbound LookupMsgs not yet processed against the ParentManager.
     pending_lookups: list[_PendingLookup] = field(default_factory=list)
     # Per-LookupMsg state parked with RETRY keys, keyed by
@@ -394,6 +396,7 @@ class ServerRole:
                 f"duplicate keys for kv_request_id={kv_request_id} round={round_seq}"
             )
         st = self._get_or_create_request(kv_request_id)
+        st.closed_round = max(st.closed_round, round_seq)
         req = st.outbound.get(round_seq)
         if req is None:
             req = st.outbound[round_seq] = _OutboundRequestState()
@@ -446,7 +449,8 @@ class ServerRole:
         # Idempotent: receiving AbortFetchMsg again before we've sent the
         # ack just triggers another drain attempt without resetting the
         # deadline.
-        self._get_or_create_request(kv_request_id)
+        st = self._get_or_create_request(kv_request_id)
+        st.closed_round = max(st.closed_round, round_seq)
         self._pending_aborts.setdefault((kv_request_id, round_seq), time.monotonic())
         self._drain_abort(kv_request_id, round_seq)
 
@@ -670,8 +674,8 @@ class ServerRole:
         if lookup.keys:
             hits = [lookup.resolved[h] for h in lookup.keys]
             n_hit = sum(1 for v in hits if v)
-            if n_hit:
-                st = self._requests[lookup.kv_request_id]
+            st = self._requests[lookup.kv_request_id]
+            if n_hit and lookup.round_seq > st.closed_round:
                 rnd = st.outbound.get(lookup.round_seq)
                 if rnd is None:
                     rnd = st.outbound[lookup.round_seq] = _OutboundRequestState(
@@ -696,6 +700,7 @@ class ServerRole:
                     LookupRespMsg.KV_REQUEST_ID: lookup.kv_request_id,
                     LookupRespMsg.KEYS: list(lookup.keys),
                     LookupRespMsg.HITS: hits,
+                    LookupRespMsg.ROUND_SEQ: lookup.round_seq,
                 }
             )
         parent.on_request_finished(lookup.ctx)

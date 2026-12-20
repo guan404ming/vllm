@@ -1068,7 +1068,7 @@ class TestClientFlows:
         _activate(session, conn)
 
         session.register_lookup("req-p2p", b"k")
-        session._client.on_lookup_resp("req-p2p", [b"k"], [True])
+        session._client.on_lookup_resp("req-p2p", [b"k"], [True], 0)
         session.request_blocks(
             job_id=1, kv_request_id="req-p2p", keys=[OffloadKey(b"k")], block_ids=[0]
         )
@@ -1091,7 +1091,7 @@ class TestClientFlows:
         session, conn, _ = _make_session()
         _activate(session, conn)
         session.register_lookup("req-p2p", b"k")
-        session._client.on_lookup_resp("req-p2p", [b"k"], [True])
+        session._client.on_lookup_resp("req-p2p", [b"k"], [True], 0)
 
         assert session.take_resolved_lookups() == ["req-p2p"]
         assert session.take_resolved_lookups() == []
@@ -1203,13 +1203,16 @@ class TestClientFlows:
 # ---------------------------------------------------------------------------
 
 
-def _answer_lookup(session: P2PSession, conn: FakeConnection, answers: dict) -> None:
+def _answer_lookup(
+    session: P2PSession, conn: FakeConnection, answers: dict, round_seq: int = 0
+) -> None:
     conn.enqueue(
         {
             TYPE_KEY: LookupRespMsg.TYPE,
             LookupRespMsg.KV_REQUEST_ID: "req-1",
             LookupRespMsg.KEYS: list(answers),
             LookupRespMsg.HITS: list(answers.values()),
+            LookupRespMsg.ROUND_SEQ: round_seq,
         }
     )
     session.poll()
@@ -1272,6 +1275,7 @@ class TestLookupFlow:
                 LookupRespMsg.KV_REQUEST_ID: "req-1",
                 LookupRespMsg.KEYS: [b"hA"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         session.poll()
@@ -1309,6 +1313,7 @@ class TestLookupFlow:
                     LookupRespMsg.KV_REQUEST_ID: "req-1",
                     LookupRespMsg.KEYS: [previous_key],
                     LookupRespMsg.HITS: [hit],
+                    LookupRespMsg.ROUND_SEQ: 0,
                 }
             )
             session.poll()
@@ -1328,6 +1333,7 @@ class TestLookupFlow:
                 LookupRespMsg.KV_REQUEST_ID: "req-1",
                 LookupRespMsg.KEYS: [b"hA"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         lookup_clock.now = _LOOKUP_TIMEOUT_S
@@ -1346,6 +1352,7 @@ class TestLookupFlow:
             LookupRespMsg.KV_REQUEST_ID: "req-1",
             LookupRespMsg.KEYS: [b"hA", b"unknown"],
             LookupRespMsg.HITS: [True, False],
+            LookupRespMsg.ROUND_SEQ: 0,
         }
         conn.enqueue(response)
         session.poll()
@@ -1418,6 +1425,7 @@ class TestLookupFlow:
                 LookupRespMsg.KV_REQUEST_ID: "req-1",
                 LookupRespMsg.KEYS: [b"hA"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         session.poll()
@@ -1428,6 +1436,7 @@ class TestLookupFlow:
                     LookupRespMsg.KV_REQUEST_ID: "req-1",
                     LookupRespMsg.KEYS: [b"hB"],
                     LookupRespMsg.HITS: [False],
+                    LookupRespMsg.ROUND_SEQ: 0,
                 }
             )
             session.poll()
@@ -1484,6 +1493,7 @@ class TestLookupFlow:
                 LookupRespMsg.KV_REQUEST_ID: "req-1",
                 LookupRespMsg.KEYS: [b"hA", b"hB"],
                 LookupRespMsg.HITS: [True, False],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         session.poll()
@@ -1517,6 +1527,7 @@ class TestLookupFlow:
                 LookupRespMsg.KV_REQUEST_ID: "req-1",
                 LookupRespMsg.KEYS: [b"hA"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         session.poll()
@@ -1574,8 +1585,27 @@ class TestLookupFlow:
         assert [(m[LookupMsg.KEYS], m[LookupMsg.ROUND_SEQ]) for m in sent] == [
             ([b"hC"], 1)
         ]
-        _answer_lookup(session, conn, {b"hC": True})
+        _answer_lookup(session, conn, {b"hC": True}, round_seq=1)
         assert session.register_lookup("req-1", b"hC") is True
+
+    def test_reply_of_closed_round_does_not_answer_the_next_round(self):
+        """A reply for the round a fetch closed must not resolve a probe
+        that was sent again under the next round."""
+        session, conn, _ = _make_session()
+        _activate(session, conn)
+        session.register_lookup("req-1", b"hA")
+        session.register_lookup("req-1", b"hB")
+        session.flush_pending_lookups()
+        _answer_lookup(session, conn, {b"hA": True})
+        session.request_blocks(
+            job_id=1, kv_request_id="req-1", keys=[OffloadKey(b"hA")], block_ids=[0]
+        )
+        assert session.register_lookup("req-1", b"hB") is None
+
+        _answer_lookup(session, conn, {b"hB": True})
+        assert session.register_lookup("req-1", b"hB") is None
+        _answer_lookup(session, conn, {b"hB": True}, round_seq=1)
+        assert session.register_lookup("req-1", b"hB") is True
 
     def test_probe_sent_under_closed_round_is_reprobed(self):
         """An unanswered probe sent under the round a fetch closes is
@@ -1709,6 +1739,7 @@ class TestLookupFlow:
                 LookupRespMsg.KV_REQUEST_ID: "req-1",
                 LookupRespMsg.KEYS: [b"hA"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         conn.enqueue(
@@ -1717,6 +1748,7 @@ class TestLookupFlow:
                 LookupRespMsg.KV_REQUEST_ID: "req-1",
                 LookupRespMsg.KEYS: [b"hB"],
                 LookupRespMsg.HITS: [False],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         session.poll()
@@ -1788,6 +1820,7 @@ class TestLookupFlow:
                 LookupRespMsg.KV_REQUEST_ID: "req-1",
                 LookupRespMsg.KEYS: [b"hA"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         session.poll()
@@ -3843,6 +3876,7 @@ class TestDisconnect:
                 LookupRespMsg.KV_REQUEST_ID: "req-hit",
                 LookupRespMsg.KEYS: [b"hA"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         session.poll()
@@ -4661,6 +4695,54 @@ def test_drain_rejects_unfetched_lookup_round_without_timeout():
     transport._poll_done.append(tid)
     assert session.poll().stores == [StoreResult(1000, True)]
     assert conn._sent[-1][TransferDoneMsg.SUCCESS] is True
+
+
+@pytest.mark.parametrize("abort", [True, False])
+def test_lookup_resolved_after_its_round_closed_leaves_no_round(abort):
+    """A lookup answered after a fetch or an abort closed its round must
+    not open the round again."""
+    session, conn, transport = _make_session()
+    _activate(session, conn)
+    served, late = OffloadKey(b"served"), OffloadKey(b"late")
+    parent = FakeParent(stored={served: 0, late: 1}, retry=set() if abort else {late})
+
+    def lookup(key):
+        conn.enqueue(
+            {
+                TYPE_KEY: LookupMsg.TYPE,
+                LookupMsg.KV_REQUEST_ID: "sym",
+                LookupMsg.KEYS: [key],
+                LookupMsg.ROUND_SEQ: 0,
+            }
+        )
+
+    lookup(served)
+    session.poll()
+    _serve(session, parent)
+    lookup(late)
+    if not abort:
+        session.poll()
+        _serve(session, parent)
+    _fetch(conn, "sym", [served], [0])
+    if abort:
+        conn.enqueue(
+            {
+                TYPE_KEY: AbortFetchMsg.TYPE,
+                AbortFetchMsg.KV_REQUEST_ID: "sym",
+                AbortFetchMsg.ROUND_SEQ: 0,
+            }
+        )
+    session.poll()
+    _serve(session, parent)
+    transport._poll_done.extend(transport._transfers)
+    session.poll()
+
+    parent.retry.clear()
+    _serve(session, parent)
+    reply = conn._sent[-1]
+    assert reply[LookupRespMsg.KEYS] == [late]
+    assert reply[LookupRespMsg.ROUND_SEQ] == 0
+    assert "sym" not in session._server._requests
 
 
 def test_drain_aborted_round_sends_only_abort_ack():

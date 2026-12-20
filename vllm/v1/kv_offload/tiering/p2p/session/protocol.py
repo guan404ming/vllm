@@ -263,12 +263,14 @@ class LookupRespMsg:
         KEYS: List of block keys answered by this message.
         HITS: Parallel list of bools — True if the producer holds the
             corresponding block, False otherwise.
+        ROUND_SEQ: The lookup round answered; echoes LookupMsg.
     """
 
     TYPE = "lookup_resp"
     KV_REQUEST_ID = "kv_request_id"
     KEYS = "keys"
     HITS = "hits"
+    ROUND_SEQ = "round_seq"
 
     @staticmethod
     def validate(msg: dict) -> None:
@@ -276,6 +278,7 @@ class LookupRespMsg:
         _require(msg, LookupRespMsg.KV_REQUEST_ID, str)
         _require_list(msg, LookupRespMsg.KEYS)
         _require_list(msg, LookupRespMsg.HITS)
+        _require_non_neg_int(msg, LookupRespMsg.ROUND_SEQ)
         keys = msg[LookupRespMsg.KEYS]
         hits = msg[LookupRespMsg.HITS]
         if len(keys) != len(hits):

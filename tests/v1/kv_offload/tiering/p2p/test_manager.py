@@ -4498,6 +4498,7 @@ class TestFailedRequestIsolation:
                 LookupRespMsg.KV_REQUEST_ID: "shared",
                 LookupRespMsg.KEYS: [b"k1"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         list(mgr.get_finished_jobs())
@@ -4633,6 +4634,7 @@ class TestFailedRequestIsolation:
                 LookupRespMsg.KV_REQUEST_ID: "shared",
                 LookupRespMsg.KEYS: [b"k1"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         list(mgr.get_finished_jobs())
@@ -4686,6 +4688,7 @@ class TestFailedRequestIsolation:
                 LookupRespMsg.KV_REQUEST_ID: "shared",
                 LookupRespMsg.KEYS: [b"k1"],
                 LookupRespMsg.HITS: [True],
+                LookupRespMsg.ROUND_SEQ: 0,
             }
         )
         list(mgr.get_finished_jobs())

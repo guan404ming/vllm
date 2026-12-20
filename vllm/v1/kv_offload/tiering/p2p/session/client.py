@@ -590,6 +590,7 @@ class ClientRole:
         kv_request_id: str,
         keys: Sequence[bytes],
         hits: Sequence[bool],
+        round_seq: int,
     ) -> None:
         """Apply per-pair hit/miss results from a peer.
 
@@ -608,7 +609,7 @@ class ClientRole:
             len(hits) - n_hit,
         )
         st = self._requests.get(kv_request_id)
-        if st is None:
+        if st is None or round_seq != st.round_seq:
             return
         progressed = False
         for h, hit in zip(keys, hits):
