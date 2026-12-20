@@ -1228,6 +1228,30 @@ class TestTieringOffloadingManager:
         self._simulate_on_schedule_end()
         assert self.primary_tier.lookup(first[0], other) is not LookupResult.MISS
 
+    @pytest.mark.parametrize("overlap", [False, True])
+    def test_store_leaves_room_for_queued_promotions(self, manager_setup, overlap):
+        queued, offered = to_keys(range(3)), to_keys(range(3, 6))
+        for key in queued:
+            self.secondary_tier1.chunks[key] = True
+        other = ReqContext(req_id="other")
+        self._start_request()
+        self._start_request(other)
+        self._commit_promotion(queued)
+        if overlap:
+            offered.insert(0, queued[0])
+
+        result = self.manager.prepare_store(
+            offered, other, trigger=StoreTrigger.ON_COMPUTE
+        )
+        assert result is not None
+        assert result.keys_to_store == offered[:-1]
+        assert result.keys_to_retry == offered[-1:]
+        self._simulate_on_schedule_end()
+        self.manager.complete_store(
+            result.keys_to_store, other, trigger=StoreTrigger.ON_COMPUTE
+        )
+        assert count_hits(self.manager, queued) == len(queued)
+
     def test_store_of_a_queued_promotion_holds_its_room(self, manager_setup):
         """A store that writes keys queued for promotion holds their slots,
         so admission does not count that room twice."""

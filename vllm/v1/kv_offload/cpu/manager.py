@@ -419,6 +419,7 @@ class CPUOffloadingManager(OffloadingManager):
         *,
         trigger: StoreTrigger,
         drain: bool = False,
+        reserved_keys: Collection[OffloadKey] = (),
     ) -> PrepareStoreOutput | None:
         return self._prepare_store(
             keys,
@@ -426,6 +427,7 @@ class CPUOffloadingManager(OffloadingManager):
             allow_partial=True,
             record_stored=True,
             drain=drain,
+            reserved_keys=reserved_keys,
         )
 
     def _prepare_store(
@@ -436,6 +438,7 @@ class CPUOffloadingManager(OffloadingManager):
         allow_partial: bool = False,
         drain: bool = False,
         record_stored: bool = False,
+        reserved_keys: Collection[OffloadKey] = (),
     ) -> PrepareStoreOutput | None:
         keys = list(keys)
         # Expire elapsed leases before eviction and re-insert, even when an idle
@@ -508,12 +511,12 @@ class CPUOffloadingManager(OffloadingManager):
         keys_to_retry: list[OffloadKey] = []
         if allow_partial:
             # Protected chunks are not evicted, so they are not room for the offer.
-            num_storable_keys = (
-                self._get_num_free_chunks()
-                + self._num_evictable_cache_chunks
-                - sum(1 for key in protected if self.is_evictable(key))
+            available = self.get_num_available_chunks()
+            num_storable_keys = available - sum(
+                1 for key in protected if self.is_evictable(key)
             )
-            if len(keys_to_store) > num_storable_keys:
+            unreserved = available - len(reserved_keys)
+            if len(keys_to_store) > min(num_storable_keys, unreserved):
                 # Store the lowest positions, so that the groups stay aligned.
                 order = {
                     key: (
@@ -529,8 +532,17 @@ class CPUOffloadingManager(OffloadingManager):
                 # Retry each group from its first key that does not fit, resident
                 # keys included, as the connector offers all of them again.
                 group_cuts: dict[int, tuple[float, int]] = {}
-                for key in keys_by_position[num_storable_keys:]:
-                    group_cuts.setdefault(get_offload_group_idx(key), order[key])
+                for key in keys_by_position:
+                    group = get_offload_group_idx(key)
+                    if group in group_cuts:
+                        continue
+                    reserved = key in reserved_keys
+                    if not num_storable_keys or (not reserved and unreserved <= 0):
+                        group_cuts[group] = order[key]
+                        continue
+                    num_storable_keys -= 1
+                    if not reserved:
+                        unreserved -= 1
                 keys_to_retry = [
                     key
                     for key in keys

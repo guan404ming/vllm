@@ -1595,7 +1595,11 @@ class TieringOffloadingManager(OffloadingManager):
         # happens later in complete_store(), after the GPU→Primary transfer
         # completes.
         primary_result = self.primary_tier.prepare_store(
-            keys, req_context, trigger=trigger, drain=drain
+            keys,
+            req_context,
+            trigger=trigger,
+            drain=drain,
+            reserved_keys=self._unallocated_promotion_keys,
         )
 
         if primary_result is None:

@@ -45,10 +45,10 @@ class _RecordingCPUManager(CPUOffloadingManager):
         req_context,
         *,
         trigger: StoreTrigger,
-        drain: bool = False,
+        **kwargs,
     ):
         self.seen_store_triggers.append(trigger)
-        return super().prepare_store(keys, req_context, trigger=trigger, drain=drain)
+        return super().prepare_store(keys, req_context, trigger=trigger, **kwargs)
 
 
 def _attach_cpu_manager(
