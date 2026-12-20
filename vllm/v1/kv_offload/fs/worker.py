@@ -448,6 +448,7 @@ class DirectIOFSWorker(ThreadPoolFSWorker):
     def write_block(self, file_path: str, ops: list[FileOp]) -> None:
         """Write to a temp file, then atomically rename it into place, so
         readers never see a partially written file."""
+        self._remove_if_short(file_path, ops)
         # File names are content hashes: an existing file holds this block.
         if os.path.exists(file_path):
             return

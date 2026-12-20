@@ -334,12 +334,21 @@ def test_write_block_publishes_ops_at_their_offsets(worker, tmp_path):
 def test_write_block_skips_existing_file(worker, fake, tmp_path):
     """File names are content hashes, so an existing file is not rewritten."""
     path = tmp_path / "block.bin"
-    path.write_bytes(b"existing")
+    path.write_bytes(bytes(_PAGE_SIZE))
 
     worker.write_block(str(path), [FileOp(0x11, _PAGE_SIZE, 0)])
 
-    assert path.read_bytes() == b"existing"
+    assert path.read_bytes() == bytes(_PAGE_SIZE)
     assert "Write" not in fake.op_names()
+
+
+def test_write_block_replaces_short_file(worker, tmp_path):
+    path = tmp_path / "block.bin"
+    path.write_bytes(b"short")
+
+    worker.write_block(str(path), [FileOp(0x11, _PAGE_SIZE, 0)])
+
+    assert path.read_bytes() == b"\x11" * _PAGE_SIZE
 
 
 @pytest.mark.parametrize("fail, short", [("Write", None), (None, "Write")])
