@@ -1210,6 +1210,27 @@ class TestTieringOffloadingManager:
         assert self.manager.commit_hits(more[:2], _CTX) is not None
         assert self.manager.commit_hits(more[2:], other) is not None
 
+    @pytest.mark.parametrize("owner_first", [True, False])
+    def test_last_plan_releases_shared_queued_promotions(
+        self, manager_setup, owner_first
+    ):
+        shared, more = to_keys(range(3)), to_keys(range(3, 8))
+        for key in [*shared, *more]:
+            self.secondary_tier1.chunks[key] = True
+        other = ReqContext(req_id="other")
+        self._start_request()
+        self._start_request(other)
+        self._commit_promotion(shared)
+        self._commit_promotion(shared, other)
+        third = ReqContext(req_id="third")
+        self._start_request(third)
+
+        first, last = (_CTX, other) if owner_first else (other, _CTX)
+        self.manager.commit_hits([], first)
+        assert self.manager.commit_hits(more, third) is None
+        self.manager.commit_hits([], last)
+        assert self.manager.commit_hits(more, third) is not None
+
     def test_refused_recommit_keeps_a_promotion_another_plan_waits_on(
         self, manager_setup
     ):
