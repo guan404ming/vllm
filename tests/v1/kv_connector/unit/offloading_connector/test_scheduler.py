@@ -2455,6 +2455,12 @@ def test_pending_chunk_inside_the_hit_defers_until_stored():
     trigger = StoreTrigger.ON_COMPUTE
     positions = [16, 32, 48]
     assert manager.prepare_store(keys, positions, producer, trigger=trigger) is not None
+    assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)
+    with patch.object(manager, "lookup", wraps=manager.lookup) as lookup:
+        assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)
+        lookup.assert_called_once()
+        assert lookup.call_args.args[0] == keys[0]
+
     manager.complete_store(keys[:-1], positions[:-1], producer, trigger=trigger)
 
     assert scheduler.get_num_new_matched_tokens(request, 0) == (None, False)

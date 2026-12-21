@@ -702,6 +702,19 @@ class OffloadingConnectorScheduler(OffloadingParent):
                 start_chunk_idx = num_computed_tokens // tokens_per_chunk
                 offload_keys = offload_keys[start_chunk_idx:num_chunks]
 
+                if (
+                    len(self._lookup_groups) == 1
+                    and sliding_window_size_in_chunks is None
+                    and num_computed_tokens % tokens_per_chunk == 0
+                    and offload_keys[0] in req_status.load_sources
+                ):
+                    primary = req_status.make_req_context(_PRIMARY_ONLY)
+                    result = _manager_lookup(
+                        self, offload_keys[0], primary, probe=probe
+                    )
+                    if result is LookupResult.HIT_PENDING:
+                        return None, full_attention_hit_boundary
+
                 # end index (in the sliced offload_keys) up to which we
                 # have backend-confirmed hits
                 num_hit_chunks: int | None
