@@ -200,6 +200,8 @@ class DualQueueThreadPool(Generic[_JobIdT]):
                 job_finished, success, total_time = state.task_done(
                     False, transfer_time
                 )
+            finally:
+                del task
 
             if job_finished:
                 finished = FinishedJob(
