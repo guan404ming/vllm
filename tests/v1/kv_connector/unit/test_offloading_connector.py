@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import threading
 import time
+from unittest.mock import patch
 
 import msgspec
 import msgspec.msgpack
@@ -1144,7 +1145,10 @@ def test_tiering_cache_reset_resumes_promotions_on_idle_engine(
 
         # No request is left, yet the engine must step until the workers'
         # reports arrive.
-        reports_open.set()
+        with patch("vllm.v1.engine.core.time", wraps=time) as clock:
+            clock.sleep.side_effect = lambda _: reports_open.set()
+            engine.step()
+        assert reports_open.is_set()
         step_until(released.is_set, "promotions to resume")
         output = llm.generate(prompt, sampling_params, use_tqdm=False)[0]
         # The reset emptied the GPU and CPU tiers: the prefix is promoted

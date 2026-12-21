@@ -751,10 +751,18 @@ class EngineCore:
         return False
 
     def post_step(self, model_executed: bool) -> None:
+        # If no model execution happened but there is still scheduler work
+        # (e.g. WAITING_FOR_REMOTE_KVS or delayed KV connector frees), yield
+        # the GIL briefly to allow background transfer threads to make progress.
+        if not model_executed:
+            if self.scheduler.has_requests():
+                time.sleep(0.001)
+            return
+
         # When using async scheduling we can't get draft token ids in advance,
         # so we update draft token ids in the worker process and don't
         # need to update draft token ids here.
-        if self.check_for_draft_tokens and not self.async_scheduling and model_executed:
+        if self.check_for_draft_tokens and not self.async_scheduling:
             draft_token_ids = self.model_executor.take_draft_token_ids()
             if draft_token_ids is not None:
                 self.scheduler.update_draft_token_ids(draft_token_ids)
@@ -1083,8 +1091,6 @@ class EngineCore:
             while self.scheduler.has_requests() or self.batch_queue:
                 _, model_executed = self.step_fn()
                 self.post_step(model_executed)
-                if not model_executed:
-                    time.sleep(0.001)
         self._finish_pause(clear_cache, reset_connector, reset_mm_cache)
 
         return None
@@ -1983,12 +1989,6 @@ class EngineCoreProc(EngineCore):
             self.output_queue.put_nowait(output)
         # Post-step hook.
         self.post_step(model_executed)
-
-        # If no model execution happened but there is still scheduler work
-        # (e.g. WAITING_FOR_REMOTE_KVS or delayed KV connector frees), yield
-        # the GIL briefly to allow background transfer threads to make progress.
-        if not model_executed and self.scheduler.has_requests():
-            time.sleep(0.001)
 
         return model_executed
 
