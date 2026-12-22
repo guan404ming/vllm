@@ -1917,6 +1917,9 @@ class OffloadingConnectorScheduler(OffloadingParent):
                 for req_id, req_status in self._req_status.items():
                     if req_id in drains or req_id in preempted:
                         continue
+                    # A queued request has no blocks yet.
+                    if not any(group.block_ids for group in req_status.group_states):
+                        continue
                     # ends is the pre-extend length: later positions are fresh
                     # allocations from this step.
                     ends = new_block_ids_end.get(req_id)

@@ -7739,6 +7739,41 @@ def test_stale_block_scan_stops_at_offload_token_limit(
 
 
 @pytest.mark.parametrize("async_scheduling", [True, False])
+def test_stale_block_scan_skips_queued_requests(request_runner, async_scheduling: bool):
+    """A queued request has no blocks, so the scan must not visit it."""
+    block_size = 4
+    runner = request_runner(
+        block_size=block_size,
+        num_gpu_blocks=100,
+        async_scheduling=async_scheduling,
+        kv_cache_groups=[
+            make_kv_cache_group(
+                ["layer0"],
+                sliding_window_layer(
+                    block_size=block_size,
+                    num_kv_heads=1,
+                    head_size=1,
+                    dtype=torch.float32,
+                    sliding_window=2 * block_size,
+                ),
+            ),
+        ],
+    )
+    runner.scheduler.max_num_active_reqs = 1
+    for _ in range(3):
+        runner.new_request(token_ids=[0] * block_size)
+    scheduler = runner.connector_scheduler
+
+    with patch.object(
+        scheduler, "_first_live_block_idx", wraps=scheduler._first_live_block_idx
+    ) as first_live:
+        runner.scheduler.schedule()
+
+    scanned = [c.args[0].req.request_id for c in first_live.call_args_list]
+    assert scanned == ["0"]
+
+
+@pytest.mark.parametrize("async_scheduling", [True, False])
 def test_aborted_session_update_stores_no_reallocated_block(
     request_runner, async_scheduling: bool
 ):
