@@ -76,7 +76,7 @@ def select_store_candidates(
     if req.status is RequestStatus.FINISHED_ABORTED:
         num_tokens_after_batch = req.num_computed_tokens
     elif req.is_finished():
-        num_tokens_after_batch = _committed_num_tokens(req)
+        num_tokens_after_batch = committed_num_tokens(req)
     else:
         num_scheduled_tokens = scheduler_output.num_scheduled_tokens[req.request_id]
         num_tokens_after_batch = req.num_computed_tokens + num_scheduled_tokens
@@ -463,12 +463,12 @@ def final_swa_tail_start_chunk(
     num_chunks = req_status.storable_chunks(
         group_config,
         req_status.group_states[config_group_idx],
-        req_status.num_offloadable_tokens(_committed_num_tokens(req_status.req)),
+        req_status.num_offloadable_tokens(committed_num_tokens(req_status.req)),
     )
     return _segment_start_chunk(config.blocks_per_chunk, alignment_blocks, num_chunks)
 
 
-def _committed_num_tokens(req: Request) -> int:
+def committed_num_tokens(req: Request) -> int:
     """The tokens of a finished request that the GPU prefix cache commits.
 
     For a running request, this is a lower bound of the value at finish.

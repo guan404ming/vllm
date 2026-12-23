@@ -26,6 +26,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.store_triggers.boun
 from vllm.distributed.kv_transfer.kv_connector.v1.offloading.store_triggers.candidates import (  # noqa: E501
     KeyChunk,
     add_store_job,
+    committed_num_tokens,
     iter_store_chunks,
     store_boundaries,
 )
@@ -53,6 +54,13 @@ class OnPreemptionStoreHandler(StoreTriggerHandler):
         super().__init__(config, events_tracker)
         # req_id -> last known total computed tokens before preemption resets it.
         self._last_computed_tokens: dict[ReqId, int] = {}
+        # The most chunks a spill reads per group, one token past a chunk boundary.
+        # None if a spill can read any chunk. With handoff, a spill ends at a
+        # cached decode state, which can be far behind.
+        self._max_spill_windows: list[int | None] = [
+            None if config.supports_handoff else group.load_window_size_in_chunks(1)
+            for group in config.kv_group_configs
+        ]
         # Bound by the scheduler once its KV cache manager exists.
         self._cached_block_ids: CachedBlockIds | None = None
 
@@ -88,7 +96,16 @@ class OnPreemptionStoreHandler(StoreTriggerHandler):
     def first_live_chunk_idx(
         self, req_status: RequestOffloadState, config_group_idx: int
     ) -> int | None:
-        return 0
+        window = self._max_spill_windows[config_group_idx]
+        if window is None:
+            return 0
+        group_config = self._config.kv_group_configs[config_group_idx]
+        num_chunks = req_status.storable_chunks(
+            group_config,
+            req_status.group_states[config_group_idx],
+            req_status.num_offloadable_tokens(committed_num_tokens(req_status.req)),
+        )
+        return max(0, num_chunks - window)
 
     @override
     def build_store_jobs(

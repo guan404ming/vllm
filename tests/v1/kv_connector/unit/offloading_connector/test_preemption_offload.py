@@ -24,6 +24,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.common import (
 from vllm.distributed.kv_transfer.kv_connector.v1.offloading.store_triggers.candidates import (  # noqa: E501
     KeyChunk,
     add_store_job,
+    committed_num_tokens,
 )
 from vllm.v1.kv_cache_interface import AttentionSpec
 from vllm.v1.kv_offload.base import (
@@ -674,6 +675,40 @@ def test_preemption_swa_null_block_filtering(
     else:
         assert not loads
         assert peer.num_scheduled_tokens == {"peer": len(prefix) + 1}
+
+
+@pytest.mark.parametrize("async_scheduling", [True, False])
+def test_stale_block_scan_starts_at_spill_window(
+    request_runner, async_scheduling: bool
+):
+    """The scan skips only the chunks that no later spill can read."""
+    block_size = 4
+    runner = request_runner(
+        block_size=block_size,
+        num_gpu_blocks=100,
+        async_scheduling=async_scheduling,
+        kv_cache_groups=_hybrid_swa_full_groups(block_size),
+        extra_config_overrides={"store_trigger": "on_preemption"},
+    )
+    connector = runner.connector_scheduler
+    (swa_idx,) = connector._sliding_window_groups
+    swa_config = connector.config.kv_group_configs[swa_idx]
+    first_live: list[int] = []
+    spill_starts: list[int] = []
+
+    def record() -> None:
+        (req_status,) = connector._req_status.values()
+        first_live.append(connector._first_live_block_idx(req_status, swa_idx))
+        num_tokens = committed_num_tokens(req_status.req)
+        window = swa_config.load_window_size_in_chunks(num_tokens)
+        assert window is not None
+        spill_starts.append(max(0, num_tokens // block_size - window))
+
+    runner.new_request(token_ids=[0] * block_size * 3)
+    runner.run(decoded_tokens=[0] * block_size * 16, post_step_fn=record)
+
+    assert all(idx <= min(spill_starts[i:]) for i, idx in enumerate(first_live))
+    assert first_live[-1] >= spill_starts[-1] - 1 > 0
 
 
 def _new_block_ids(out) -> set[int]:
