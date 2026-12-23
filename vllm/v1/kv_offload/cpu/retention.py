@@ -43,6 +43,7 @@ class _Lease:
     # Keys granted to this lease; some may have been evicted since.
     keys: set[OffloadKey]
     expires_at: float
+    first_loaded_key: OffloadKey | None = None
 
 
 class RetentionLeases:
@@ -119,6 +120,7 @@ class RetentionLeases:
         lease_id: str,
         resident: Sequence[tuple[OffloadKey, ChunkStatus]],
         expires_at: float,
+        first_loaded_key: OffloadKey | None,
     ) -> int:
         """Grant `lease_id` over `resident` and return how many keys it covers."""
         lease = self._leases.get(lease_id)
@@ -142,6 +144,7 @@ class RetentionLeases:
                 lease.expires_at = expires_at
                 heapq.heappush(self._expiry_heap, (expires_at, lease_id))
                 self._compact_expiry_heap()
+        lease.first_loaded_key = first_loaded_key
         # A refresh also covers keys this turn added to the session.
         for key, chunk in resident:
             assert not chunk.invalidated
@@ -189,11 +192,21 @@ class RetentionLeases:
             )
         return HintInvalidations(invalidated, actions.invalidate_request)
 
-    def has_pending_retain(self, req_id: str) -> bool:
-        return req_id in self._pending_retains
+    def repeats_load(self, req_id: str, key: OffloadKey) -> bool:
+        pending = self._pending_retains.get(req_id)
+        if pending is None:
+            return False
+        return any(
+            (lease := self._leases.get(lease_id)) is not None
+            and lease.first_loaded_key == key
+            for lease_id in pending[1]
+        )
 
     def on_request_finished(
-        self, req_context: ReqContext, keys: Collection[OffloadKey]
+        self,
+        req_context: ReqContext,
+        keys: Collection[OffloadKey],
+        first_loaded_key: OffloadKey | None,
     ) -> HintKeyOutcomes:
         """Grant the request's deferred retains over its resident `keys`.
 
@@ -214,7 +227,7 @@ class RetentionLeases:
         ]
         applied = 0
         for lease_id, ttl_s in retains.items():
-            applied += self._grant(lease_id, resident, now + ttl_s)
+            applied += self._grant(lease_id, resident, now + ttl_s, first_loaded_key)
         return HintKeyOutcomes(
             applied=applied,
             not_cached=len(retains) * (len(keys) - len(resident)),

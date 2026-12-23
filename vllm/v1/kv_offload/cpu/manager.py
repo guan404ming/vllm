@@ -65,6 +65,7 @@ class _RequestCacheAccess:
     seen_keys: set[OffloadKey] = field(default_factory=set)
     # End-token positions of the seen keys that came with one.
     positions: dict[OffloadKey, int] = field(default_factory=dict)
+    first_loaded_key: OffloadKey | None = None
     inserted_keys: set[OffloadKey] = field(default_factory=set)
     # Chunks stored from the GPU by key, without tiering promotions. Recorded only
     # for a request-scoped cpu.invalidate, which drops them when the request finishes.
@@ -97,11 +98,11 @@ class CPUOffloadingManager(OffloadingManager):
         store_threshold: int = 1,
         max_tracker_size: int = 64_000,
         info: CPUOffloadingInfo | None = None,
-        dense_chunk_tokens: int | None = None,
+        prefix_chunk_tokens: int | None = None,
     ):
         self.medium: Medium = Medium.CPU
         self._num_chunks: int = num_chunks
-        self._dense_chunk_tokens = dense_chunk_tokens
+        self._prefix_chunk_tokens = prefix_chunk_tokens
         self._config_info: ConfigInfoMapping = (
             info.as_config_info() if info is not None else {}
         )
@@ -414,6 +415,12 @@ class CPUOffloadingManager(OffloadingManager):
         spec = self._prepare_load(
             keys, key_positions(keys, positions), req_context, record_access=True
         )
+        if (
+            self._prefix_chunk_tokens is not None
+            and keys
+            and req_context.kv_hints is not None
+        ):
+            self._request_accesses[req_context.req_id].first_loaded_key = keys[0]
         # The load holds its own references now, so the commit's can go.
         self._release_commit_pins(req_context.req_id)
         return spec
@@ -479,23 +486,11 @@ class CPUOffloadingManager(OffloadingManager):
         trigger: StoreTrigger,
         drain: bool = False,
     ) -> PrepareStoreOutput | None:
-        position_of = key_positions(keys, positions)
-        if (
-            self._dense_chunk_tokens is not None
-            and trigger is StoreTrigger.ON_COMPUTE
-            and keys
-            and self._retention.has_pending_retain(req_context.req_id)
-        ):
-            state = self._get_request_cache_access(req_context)
-            first = next(iter(state.positions.values()), positions[0])
-            end = first + (self._num_chunks - 1) * self._dense_chunk_tokens
-            keys = [key for key in keys if position_of[key] <= end]
         return self._prepare_store(
             keys,
-            position_of,
+            key_positions(keys, positions),
             req_context,
-            allow_partial=True,
-            record_stored=True,
+            trigger=trigger,
             drain=drain,
         )
 
@@ -505,9 +500,8 @@ class CPUOffloadingManager(OffloadingManager):
         positions: Mapping[OffloadKey, int],
         req_context: ReqContext,
         *,
-        allow_partial: bool = False,
         drain: bool = False,
-        record_stored: bool = False,
+        trigger: StoreTrigger | None = None,
     ) -> PrepareStoreOutput | None:
         keys = list(keys)
         # Expire elapsed leases before eviction and re-insert, even when an idle
@@ -542,6 +536,20 @@ class CPUOffloadingManager(OffloadingManager):
                     self.stores_skipped_in_current_batch += 1
             keys_to_store = admitted_keys
             state.counted_keys.update(keys)
+
+        first = state.first_loaded_key
+        if (
+            first is not None
+            and keys_to_store
+            and trigger is StoreTrigger.ON_COMPUTE
+            and self._retention.repeats_load(req_context.req_id, first)
+        ):
+            assert self._prefix_chunk_tokens is not None
+            end = (
+                state.positions[first]
+                + (self._num_chunks - 1) * self._prefix_chunk_tokens
+            )
+            keys_to_store = [key for key in keys_to_store if positions[key] <= end]
 
         new_store_misses = [
             key for key in keys_to_store if key not in state.store_miss_keys
@@ -580,7 +588,7 @@ class CPUOffloadingManager(OffloadingManager):
             protected |= state.seen_keys
 
         keys_to_retry: list[OffloadKey] = []
-        if allow_partial:
+        if trigger is not None:
             # Protected chunks are not evicted, so they are not room for the offer.
             num_storable_keys = (
                 self._get_num_free_chunks()
@@ -669,7 +677,7 @@ class CPUOffloadingManager(OffloadingManager):
         self._num_write_pending_chunks += len(keys_to_store)
         state.inserted_keys.update(keys_to_store)
         # Promotions are not recorded, so a request-scoped invalidate keeps them.
-        if record_stored and state.stored_chunks is not None:
+        if trigger is not None and state.stored_chunks is not None:
             state.stored_chunks.update(zip(keys_to_store, chunks))
 
         # build store specs for allocated chunks
@@ -759,13 +767,15 @@ class CPUOffloadingManager(OffloadingManager):
         self._release_commit_pins(req_context.req_id)
         state = self._finalize_request_access(req_context)
         if state is None:
-            self._retention.on_request_finished(req_context, ())
+            self._retention.on_request_finished(req_context, (), None)
             return
         stored_chunks = state.stored_chunks
         # Keys a request-scoped invalidate drops are not retained.
         keys = state.seen_keys - (stored_chunks or {}).keys()
         # After policy finalization and all of the request's prepare_store calls.
-        outcomes = self._retention.on_request_finished(req_context, keys)
+        outcomes = self._retention.on_request_finished(
+            req_context, keys, state.first_loaded_key
+        )
         self._count_hint_keys(RETAIN_ACTION_TYPE, outcomes)
         if stored_chunks:
             # An expired lease keeps no key, even before on_schedule_end sweeps it.

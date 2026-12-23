@@ -391,34 +391,40 @@ def _hint_keys(mgr: CPUOffloadingManager) -> dict[tuple[str, ...], int]:
 
 
 @pytest.mark.parametrize("policy", ["lru", "arc"])
-@pytest.mark.parametrize("release", [False, True])
-def test_retain_keeps_a_loadable_prefix_across_store_steps(
-    policy: str, release: bool
+@pytest.mark.parametrize(
+    ("enabled", "repeat"), [(False, True), (True, False), (True, True)]
+)
+def test_refresh_extends_the_loaded_prefix_within_capacity(
+    policy: str, enabled: bool, repeat: bool
 ) -> None:
     config = make_offloading_config(
         cpu_bytes_to_use=2 * CPUOffloadingSpec.BLOCK_SIZE_ALIGNMENT,
-        extra_config={"eviction_policy": policy},
+        extra_config={"eviction_policy": policy, "prefer_repeated_prefix": enabled},
     )
     mgr = CPUOffloadingSpec(config).get_manager(None)
     assert isinstance(mgr, CPUOffloadingManager)
+    k0, k1, k2, k3 = _key(0), _key(1), _key(2), _key(3)
+    _store(mgr, [k0, k1], retain="L1", positions=[32, 48])
+    previous = _ctx(_act("cpu.retain", lease_id="L1"))
+    mgr.on_new_request(previous)
+    loaded = [k1] if repeat else [k0, k1]
+    mgr.prepare_load(loaded, [48] if repeat else [32, 48], previous)
+    mgr.complete_load(loaded, previous)
+    mgr.on_request_finished(previous)
+
     ctx = _ctx(_act("cpu.retain", lease_id="L1"))
     mgr.on_new_request(ctx)
-    k1, k2, k3 = _key(1), _key(2), _key(3)
-    first = mgr.prepare_store([k1], [16], ctx, trigger=_TRIGGER)
-    assert first is not None and first.keys_to_store == [k1]
-    mgr.complete_store([k1], [16], ctx, trigger=_TRIGGER)
-    if release:
-        _send(mgr, _act("cpu.release", lease_id="L1"))
-    out = mgr.prepare_store([k2, k3], [32, 48], ctx, trigger=_TRIGGER)
+    mgr.prepare_load([k1], [48], ctx)
+    mgr.complete_load([k1], ctx)
+    out = mgr.prepare_store([k2, k3], [64, 80], ctx, trigger=_TRIGGER)
     assert out is not None and not out.keys_to_retry
-    assert out.keys_to_store == ([k2, k3] if release else [k2])
+    keep = enabled and repeat
+    assert out.keys_to_store == ([k2] if keep else [k2, k3])
     mgr.complete_store(
-        out.keys_to_store, [32, 48] if release else [32], ctx, trigger=_TRIGGER
+        out.keys_to_store, [64] if keep else [64, 80], ctx, trigger=_TRIGGER
     )
     mgr.on_request_finished(ctx)
-    assert mgr.lookup(k1, _ctx()) is (
-        LookupResult.MISS if release else LookupResult.HIT
-    )
+    assert mgr.lookup(k1, _ctx()) is (LookupResult.HIT if keep else LookupResult.MISS)
 
 
 def test_retain_counts_each_key_per_lease(

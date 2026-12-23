@@ -70,7 +70,7 @@ from vllm.v1.kv_offload.base import (
     OffloadingParent,
     StoreTrigger,
 )
-from vllm.v1.kv_offload.config import OffloadingConfig
+from vllm.v1.kv_offload.config import OffloadingConfig, get_bool_option
 from vllm.v1.kv_offload.cpu.endpoints.local import LocalCPUEndpoint
 from vllm.v1.kv_offload.cpu.platforms.factory import get_device_runtime
 from vllm.v1.kv_offload.cpu.shared_offload_region import (
@@ -384,6 +384,10 @@ class TieringOffloadingSpec(CPUOffloadingSpec):
         return metrics
 
     def __init__(self, config: OffloadingConfig):
+        if get_bool_option(config.extra_config, "prefer_repeated_prefix", False):
+            raise ValueError(
+                "prefer_repeated_prefix is not supported for TieringOffloadingSpec"
+            )
         if self._store_threshold(config.extra_config) >= 2:
             raise ValueError(
                 "store_threshold is not supported for TieringOffloadingSpec"

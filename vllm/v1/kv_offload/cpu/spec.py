@@ -76,6 +76,7 @@ class CPUOffloadingSpec(OffloadingSpec):
         "cpu_bytes_to_use",
         "eviction_policy",
         "max_tracker_size",
+        "prefer_repeated_prefix",
         "store_threshold",
     }
 
@@ -296,6 +297,21 @@ class CPUOffloadingSpec(OffloadingSpec):
         # How many times a chunk must be offered before it is eligible
         # for offloading. Values < 2 disable filtering (0 is the default).
         self.store_threshold = self._store_threshold(self.extra_config)
+        self._prefix_chunk_tokens = None
+        if get_bool_option(self.extra_config, "prefer_repeated_prefix", False):
+            groups = config.groups
+            if len(groups) != 1 or groups[0].sliding_window_size_in_chunks is not None:
+                raise ValueError(
+                    "prefer_repeated_prefix requires one full-attention group"
+                )
+            if self.store_threshold >= 2:
+                raise ValueError(
+                    "prefer_repeated_prefix requires store_threshold < 2, "
+                    f"got {self.store_threshold}"
+                )
+            self._prefix_chunk_tokens = (
+                groups[0].tokens_per_block * self.blocks_per_chunk
+            )
         # Maximum entries in the internal tracker's LRU table.
         self.max_tracker_size = int(self.extra_config.get("max_tracker_size", 64_000))
         if self.store_threshold >= 2 and self.max_tracker_size < 1:
@@ -326,17 +342,9 @@ class CPUOffloadingSpec(OffloadingSpec):
         self, offloading_parent: OffloadingParent | None
     ) -> OffloadingManager:
         if not self._manager:
-            groups = self.config.groups
-            dense_chunk_tokens = None
-            if (
-                len(groups) == 1
-                and groups[0].sliding_window_size_in_chunks is None
-                and self.store_threshold < 2
-            ):
-                dense_chunk_tokens = groups[0].tokens_per_block * self.blocks_per_chunk
             self._manager = CPUOffloadingManager(
                 num_chunks=self.num_chunks,
-                dense_chunk_tokens=dense_chunk_tokens,
+                prefix_chunk_tokens=self._prefix_chunk_tokens,
                 **self._cpu_manager_kwargs(),
             )
         return self._manager
