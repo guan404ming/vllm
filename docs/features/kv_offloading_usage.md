@@ -192,6 +192,7 @@ Use a separate `root_dir` for each weight version or give each version a distinc
 | `eviction_policy` | no | `lru` | both | Primary tier policy: built-in `lru`/`arc`, or a custom `CachePolicy` name (see [Custom Eviction Policies](#custom-eviction-policies)). |
 | `cache_policy_module_path` | no | — | both | Python import path for a custom `CachePolicy` not in the built-in registry. Required only when `eviction_policy` is not built-in and wasn't pre-registered via `CachePolicyFactory` (advanced). |
 | `store_threshold` | no | `0` | single-tier | Min lookups before a block is offloaded. Values ≥ 2 are rejected by `TieringOffloadingSpec`. |
+| `prefer_repeated_prefix` | no | `false` | single-tier | Set to `true` for agents that repeatedly resume from the same CPU prefix. When two consecutive turns renew the same `cpu.retain` lease and load from the same first chunk, limit new compute stores to one cache window starting there. A later turn with a longer GPU prefix may miss the tail. Requires one full-attention group and `store_threshold` below 2. |
 | `max_tracker_size` | no | `64000` | single-tier | Max entries in the lookup tracker. |
 | `async_init` | no | `false` | both | Prepare the CPU tier in the background; with Tiering, register P2P and object storage memory after every worker is ready. See [Background initialization](#background-initialization). CUDA and XPU only. |
 | `async_init_pin_pace` | no | `2.0` | both | Pause after each background pin call, as a multiple of its duration. |
