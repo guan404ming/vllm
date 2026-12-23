@@ -189,6 +189,9 @@ class RetentionLeases:
             )
         return HintInvalidations(invalidated, actions.invalidate_request)
 
+    def has_pending_retain(self, req_id: str) -> bool:
+        return req_id in self._pending_retains
+
     def on_request_finished(
         self, req_context: ReqContext, keys: Collection[OffloadKey]
     ) -> HintKeyOutcomes:

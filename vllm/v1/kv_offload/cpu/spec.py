@@ -326,8 +326,18 @@ class CPUOffloadingSpec(OffloadingSpec):
         self, offloading_parent: OffloadingParent | None
     ) -> OffloadingManager:
         if not self._manager:
+            groups = self.config.groups
+            dense_chunk_tokens = None
+            if (
+                len(groups) == 1
+                and groups[0].sliding_window_size_in_chunks is None
+                and self.store_threshold < 2
+            ):
+                dense_chunk_tokens = groups[0].tokens_per_block * self.blocks_per_chunk
             self._manager = CPUOffloadingManager(
-                num_chunks=self.num_chunks, **self._cpu_manager_kwargs()
+                num_chunks=self.num_chunks,
+                dense_chunk_tokens=dense_chunk_tokens,
+                **self._cpu_manager_kwargs(),
             )
         return self._manager
 

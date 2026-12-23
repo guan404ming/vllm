@@ -97,9 +97,11 @@ class CPUOffloadingManager(OffloadingManager):
         store_threshold: int = 1,
         max_tracker_size: int = 64_000,
         info: CPUOffloadingInfo | None = None,
+        dense_chunk_tokens: int | None = None,
     ):
         self.medium: Medium = Medium.CPU
         self._num_chunks: int = num_chunks
+        self._dense_chunk_tokens = dense_chunk_tokens
         self._config_info: ConfigInfoMapping = (
             info.as_config_info() if info is not None else {}
         )
@@ -477,9 +479,20 @@ class CPUOffloadingManager(OffloadingManager):
         trigger: StoreTrigger,
         drain: bool = False,
     ) -> PrepareStoreOutput | None:
+        position_of = key_positions(keys, positions)
+        if (
+            self._dense_chunk_tokens is not None
+            and trigger is StoreTrigger.ON_COMPUTE
+            and keys
+            and self._retention.has_pending_retain(req_context.req_id)
+        ):
+            state = self._get_request_cache_access(req_context)
+            first = next(iter(state.positions.values()), positions[0])
+            end = first + (self._num_chunks - 1) * self._dense_chunk_tokens
+            keys = [key for key in keys if position_of[key] <= end]
         return self._prepare_store(
             keys,
-            key_positions(keys, positions),
+            position_of,
             req_context,
             allow_partial=True,
             record_stored=True,
