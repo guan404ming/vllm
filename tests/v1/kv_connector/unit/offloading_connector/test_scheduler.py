@@ -3037,6 +3037,20 @@ def _record_key_reports(manager: OffloadingManager) -> list[Any]:
 
 
 @pytest.mark.cpu_test
+def test_cpu_load_skips_unused_key_reports():
+    manager = CPUOffloadingManager(num_chunks=4)
+    scheduler, request, status, keys = _make_connector_over(manager)
+    producer = ReqContext("producer")
+    positions = [16, 32, 48]
+    trigger = StoreTrigger.ON_COMPUTE
+    assert manager.prepare_store(keys, positions, producer, trigger=trigger) is not None
+    manager.complete_store(keys, positions, producer, trigger=trigger)
+
+    assert scheduler.get_num_new_matched_tokens(request, 16)[0] == 32
+    assert status.num_reported_hashes == 0
+
+
+@pytest.mark.cpu_test
 def test_gpu_hit_keys_are_reported_once_before_a_waiting_load():
     """The manager gets the keys of the GPU prefix, which the load leaves out,
     and committing the waiting plan again does not repeat any key."""
