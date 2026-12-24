@@ -2909,6 +2909,10 @@ def test_commit_map_becomes_the_load_sources():
 
     assert scheduler.get_num_new_matched_tokens(request, 0)[0]
     assert req_status.load_sources == sources
+    scheduler.bind_core_block_ids(lambda _: ([], []))
+    scheduler._release_step()
+    scheduler.reset_cache()
+    assert not req_status.load_sources
 
 
 @pytest.mark.cpu_test
@@ -3544,7 +3548,14 @@ def test_waiting_cpu_hit_is_not_pinned(secondary_tiers, tmp_path, monkeypatch):
         assert job.src_spec.chunk_ids.tolist() == stored.store_spec.chunk_ids.tolist()
         assert counts == (4, 0)
 
+        connector = scheduler.connector.connector_scheduler
+        state = connector._req_status[reader.request_id]
+        assert connector.get_external_cache_hit_sources(reader, 16) == {
+            CacheHitSource.HOST: 16
+        }
         _report_jobs(scheduler, output, {job_id})
+        assert not state.load_sources
+        assert not state.load_key_ranges
         assert all(manager.primary_tier.is_evictable(key) for key in keys)
     finally:
         scheduler.shutdown()

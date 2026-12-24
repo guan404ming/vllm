@@ -2361,6 +2361,8 @@ class OffloadingConnectorScheduler(OffloadingParent):
                         fatal=job_status.fatal,
                     )
                 )
+                req_status.load_sources.clear()
+                req_status.load_key_ranges.clear()
                 if self._chunks_being_loaded:
                     self._chunks_being_loaded.difference_update(job_status.keys)
             if self._block_id_to_pending_jobs:
@@ -2561,6 +2563,8 @@ class OffloadingConnectorScheduler(OffloadingParent):
             status.num_offload_hit_tokens = 0
             status.partial_tail_boundary = None
             status.committed_plan = None
+            status.load_sources.clear()
+            status.load_key_ranges.clear()
             # The ON_COMPUTE store handler restarts from chunk 0 below.
             # In groups that free running blocks, blocks before its progress may
             # have been freed and reused without being zeroed, so take the
