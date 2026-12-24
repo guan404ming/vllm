@@ -9,7 +9,6 @@ the endpoint's runtime, the endpoint owns pinned host allocation, and
 """
 
 from collections import deque
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -199,22 +198,19 @@ class CopyPlanner:
         num_scratch_blocks = cpu_rows[0].num_rows if canonical_layout else 0
         self._scratch_bases_cpu = np.empty(num_scratch_blocks, dtype=np.uint64)
 
-    def _estimate_max_copy_ops(self, group_sizes: Sequence[int]) -> int:
+    def _estimate_max_copy_ops(self, device_ptrs: DevicePointers) -> int:
         """Upper bound on the number of copy descriptors for a transfer.
 
         Exact for the direct layout. The canonical path may fill fewer:
         writer rotation later drops the blocks this rank does not write."""
-        num_copy_ops = 0
-        for g_idx, (group_size, layer_refs) in enumerate(
-            zip(group_sizes, self.layer_refs_per_group)
-        ):
-            if self._canonical_copy_plans is None:
-                num_copy_ops += group_size * len(layer_refs)
-            else:
-                num_copy_ops += group_size * sum(
-                    plan.num_frags for plan in self._canonical_copy_plans[g_idx]
-                )
-        return num_copy_ops
+        if self._canonical_copy_plans is None:
+            return len(device_ptrs.ptrs)
+        return sum(
+            group.group_size * sum(plan.num_frags for plan in plans)
+            for group, plans in zip(
+                device_ptrs.groups, self._canonical_copy_plans, strict=True
+            )
+        )
 
     def _fill_direct_ops(
         self,
@@ -480,7 +476,7 @@ class SingleDirectionOffloadingHandler(CopyPlanner):
         if self._fatal is not None:
             return False
 
-        num_copy_ops = self._estimate_max_copy_ops(device_ptrs.group_block_counts)
+        num_copy_ops = self._estimate_max_copy_ops(device_ptrs)
 
         # reuse a pooled batch, growing it if this transfer needs more room
         batch = self._buffer_pool.pop() if self._buffer_pool else None

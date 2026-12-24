@@ -20,7 +20,9 @@ from vllm.v1.kv_offload.base import (
     CanonicalKVCacheRef,
     CanonicalKVCaches,
     CanonicalKVCacheTensor,
+    DevicePointerGroup,
     DevicePointers,
+    GPUBlockGroup,
     GPULoadStoreSpec,
     TransferResult,
 )
@@ -368,9 +370,7 @@ def _submit(handler, job_id: int) -> bool:
     device_ptrs = DevicePointers(
         ptrs=np.zeros(1, dtype=np.uint64),
         sizes=np.zeros(1, dtype=np.uint64),
-        group_block_counts=(1,),
-        group_data_ref_counts=(1,),
-        block_indices=(0,),
+        groups=[DevicePointerGroup(1, 1, 0)],
     )
     cpu_spec = CPULoadStoreSpec(block_ids=[0])
     return handler.transfer_async(job_id, device_ptrs, cpu_spec)
@@ -902,9 +902,7 @@ def test_transfer(
         cpu_chunks_expanded = cpu_chunks_expanded[blocks_to_skip:]
 
     # build specs and resolve device pointers
-    gpu_spec = GPULoadStoreSpec(
-        gpu_blocks, group_sizes=(len(gpu_blocks),), block_indices=(blocks_to_skip,)
-    )
+    gpu_spec = GPULoadStoreSpec([GPUBlockGroup(gpu_blocks, blocks_to_skip)])
     cpu_spec = CPULoadStoreSpec(cpu_chunks)
     device_ptrs = resolve_device_pointers(gpu_spec, kv_caches)
 
@@ -1104,24 +1102,17 @@ def test_transfer_multi_group(
             sub_blocks_to_skip:-sub_blocks_to_skip
         ]
 
-    # build flat gpu_blocks list and group_sizes in GPU blocks
-    gpu_blocks: list[int] = []
-    group_sizes: list[int] = []
-    for gpu_blks in gpu_blocks_per_group:
-        gpu_blocks.extend(gpu_blks)
-        group_sizes.append(len(gpu_blks))
-
     # build flat cpu_chunks list
     cpu_chunks = []
     for cpu_chnks in cpu_chunks_per_group:
         cpu_chunks.extend(cpu_chnks)
 
-    # block_indices: only relevant for unaligned transfers
-    block_indices: list[int] = [0, 0, sub_blocks_to_skip]
-
-    # build specs and resolve device pointers
     gpu_spec = GPULoadStoreSpec(
-        gpu_blocks, group_sizes=group_sizes, block_indices=block_indices
+        [
+            GPUBlockGroup(gpu_blocks_per_group[0]),
+            GPUBlockGroup(gpu_blocks_per_group[1]),
+            GPUBlockGroup(gpu_blocks_per_group[2], sub_blocks_to_skip),
+        ]
     )
     cpu_spec = CPULoadStoreSpec(cpu_chunks)
     device_ptrs = resolve_device_pointers(gpu_spec, canonical_kv_caches)
@@ -1172,9 +1163,9 @@ def test_transfer_multi_group(
             assert finished[0].job_id == 1
             assert finished[0].success
             expected_bytes = sum(
-                group_size * sum([x.page_size_bytes for x in data_refs])
-                for group_size, data_refs in zip(
-                    group_sizes, handler.layer_refs_per_group
+                len(blocks) * sum([x.page_size_bytes for x in data_refs])
+                for blocks, data_refs in zip(
+                    gpu_blocks_per_group, handler.layer_refs_per_group
                 )
             )
             assert finished[0].transfer_size == expected_bytes
@@ -1261,11 +1252,7 @@ def test_load_waits_for_pending_compute_stream_writes(default_vllm_config) -> No
             torch.cuda._sleep(50_000_000)
             gpu_tensor.index_fill_(0, loaded_block_ids, 0)
 
-            gpu_spec = GPULoadStoreSpec(
-                loaded_blocks,
-                group_sizes=(len(loaded_blocks),),
-                block_indices=(0,),
-            )
+            gpu_spec = GPULoadStoreSpec([GPUBlockGroup(loaded_blocks)])
             device_ptrs = resolve_device_pointers(gpu_spec, kv_caches)
             assert worker.submit_load(
                 trial + 1,
@@ -1337,9 +1324,7 @@ def test_device_fault_does_not_fail_the_next_kernel_launch(
             raise
 
     engine.config = replace(engine.config, copy_fn=zero_one_copy)
-    gpu_spec = GPULoadStoreSpec(
-        list(range(num_blocks)), group_sizes=(num_blocks,), block_indices=(0,)
-    )
+    gpu_spec = GPULoadStoreSpec([GPUBlockGroup(list(range(num_blocks)))])
     device_ptrs = resolve_device_pointers(gpu_spec, kv_caches)
     cpu_spec = CPULoadStoreSpec(list(range(num_blocks)))
     try:

@@ -14,6 +14,7 @@ from vllm.v1.kv_offload.base import (
     CanonicalKVCacheTensor,
     CanonicalPageMapping,
     CopyRun,
+    GPUBlockGroup,
     GPULoadStoreSpec,
 )
 from vllm.v1.kv_offload.cpu.common import CPULoadStoreSpec
@@ -76,9 +77,7 @@ def _whole_page_mapping() -> CanonicalPageMapping:
 
 def _transfer(handler, kv_caches, num_blocks: int) -> None:
     block_ids = list(range(num_blocks))
-    gpu_spec = GPULoadStoreSpec(
-        block_ids, group_sizes=(num_blocks,), block_indices=(0,)
-    )
+    gpu_spec = GPULoadStoreSpec([GPUBlockGroup(block_ids)])
     cpu_spec = CPULoadStoreSpec(block_ids)
     device_ptrs = resolve_device_pointers(gpu_spec, kv_caches)
     assert handler.transfer_async(0, device_ptrs, cpu_spec)

@@ -786,8 +786,9 @@ def test_cpu_offload_loads_only_assigned_blocks(
         start, end = cpu_range
         ((job_id, job),) = cpu_meta.load_jobs.items()
         assert isinstance(job.dst_spec, GPULoadStoreSpec)
-        assert job.dst_spec.block_indices == [start // 16]
-        assert job.dst_spec.block_ids.tolist() == ids[start // 16 : (end + 15) // 16]
+        (group,) = job.dst_spec.groups
+        assert group.block_offset == start // 16
+        assert group.block_ids.tolist() == ids[start // 16 : (end + 15) // 16]
         for key, pos in zip(keys, positions):
             assert manager.is_evictable(key) == (pos <= start or pos - 32 >= end)
         report = OffloadingWorkerMetadata()
@@ -901,11 +902,11 @@ def _finish_range_load(scheduler, req, output, report, *, failed=False):
 def test_cpu_offload_split_load_flushes_peer_suffix_and_resumes(range_scheduler):
     scheduler, req, output, peer, cpu, blocks, store_id, store = range_scheduler()
     assert isinstance(store.src_spec, GPULoadStoreSpec)
-    assert set(store.src_spec.block_ids.tolist()) == set(blocks[2:])
+    assert set(store.src_spec.iter_block_ids()) == set(blocks[2:])
     assert cpu.jobs_to_flush == {store_id}
     ((load_id, load),) = cpu.load_jobs.items()
     assert isinstance(load.dst_spec, GPULoadStoreSpec)
-    assert load.dst_spec.block_ids.tolist() == blocks[:2]
+    assert list(load.dst_spec.iter_block_ids()) == blocks[:2]
     assert peer.loads[-1] == KVLoadRange(32, 63)
     assert output.kv_connector_metadata.pending_async_loads == {req.request_id: (0, 1)}
     assert scheduler.connector.get_external_cache_hit_sources(req, 63) == {
@@ -926,9 +927,9 @@ def test_cpu_offload_split_load_flushes_store_reused_only_by_peer_prefix(
     assert peer.loads[-1] == KVLoadRange(0, 32)
     ((_, load),) = cpu.load_jobs.items()
     assert isinstance(load.dst_spec, GPULoadStoreSpec)
-    assert load.dst_spec.block_ids.tolist() == blocks[2:]
+    assert list(load.dst_spec.iter_block_ids()) == blocks[2:]
     assert isinstance(store.src_spec, GPULoadStoreSpec)
-    assert set(store.src_spec.block_ids.tolist()) == set(blocks[:2])
+    assert set(store.src_spec.iter_block_ids()) == set(blocks[:2])
     assert cpu.jobs_to_flush == {store_id}
 
 

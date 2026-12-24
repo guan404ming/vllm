@@ -68,6 +68,7 @@ from vllm.v1.core.single_type_kv_cache_manager import (
 from vllm.v1.kv_cache_interface import KVCacheConfig, get_reusable_prefix_length
 from vllm.v1.kv_offload.base import (
     CompletedTransfer,
+    GPUBlockGroup,
     GPULoadStoreSpec,
     LoadStoreSpec,
     LookupResult,
@@ -2136,10 +2137,7 @@ class OffloadingConnectorScheduler(OffloadingParent):
         positions: list[int] = []
         req_status.load_start_token = load_start_token
         req_status.load_key_ranges.clear()
-        dst_block_ids: list[int] = []
-        # per group
-        group_sizes: list[int] = []
-        block_indices: list[int] = []
+        groups: list[GPUBlockGroup] = []
         for group_config, group_state in zip(
             self.config.kv_group_configs, req_status.group_states
         ):
@@ -2213,15 +2211,14 @@ class OffloadingConnectorScheduler(OffloadingParent):
                         )
                         req_status.load_key_ranges.append((range_start, range_end, key))
 
-            dst_block_ids.extend(group_blocks[load_start_gpu_block_idx:num_gpu_blocks])
+            group_block_ids = group_blocks[load_start_gpu_block_idx:num_gpu_blocks]
+            groups.append(GPUBlockGroup(group_block_ids, load_start_gpu_block_idx))
             if load_start_token is not None:
                 # A sibling may write before or after our range.
                 prefix = self._num_prefix_blocks(group_config.group_idx, local)
                 self._current_batch_write_candidate_block_ids.update(
                     bid for bid in group_blocks[prefix:] if bid != 0
                 )
-            group_sizes.append(num_pending_gpu_blocks)
-            block_indices.append(load_start_gpu_block_idx)
 
         for handler in self._store_handlers.values():
             handler.on_load_scheduled(req_status, num_cached_tokens)
@@ -2232,14 +2229,12 @@ class OffloadingConnectorScheduler(OffloadingParent):
             req_status.make_req_context(),
         )
         req_status.committed_plan = None
-        dst_spec = GPULoadStoreSpec(
-            dst_block_ids, group_sizes=group_sizes, block_indices=block_indices
-        )
+        dst_spec = GPULoadStoreSpec(groups)
 
         # Null slots preserve transfer offsets and are excluded from fences.
         if load_start_token is None:
             self._current_batch_write_candidate_block_ids.update(
-                bid for bid in dst_block_ids if bid != 0
+                bid for bid in dst_spec.iter_block_ids() if bid != 0
             )
 
         load_job_id = self._generate_job_id()

@@ -35,6 +35,7 @@ from vllm.v1.kv_offload.base import (
     CanonicalKVCacheTensor,
     CanonicalPageMapping,
     CopyRun,
+    GPUBlockGroup,
     GPULoadStoreSpec,
 )
 from vllm.v1.kv_offload.cpu.common import CPULoadStoreSpec
@@ -976,9 +977,9 @@ def test_copy_planner_dcp_writer_rotation_and_cross_interleave_reload(form):
                 ]
             ],
         )
-        gpu_spec = GPULoadStoreSpec([0, 1], group_sizes=(2,), block_indices=(0,))
+        gpu_spec = GPULoadStoreSpec([GPUBlockGroup([0, 1])])
         device_ptrs = resolve_device_pointers(gpu_spec, kv_caches)
-        cap = planner._estimate_max_copy_ops(device_ptrs.group_block_counts)
+        cap = planner._estimate_max_copy_ops(device_ptrs)
         src = np.empty(cap, dtype=np.uint64)
         dst = np.empty(cap, dtype=np.uint64)
         sizes = np.empty(cap, dtype=np.int64)
