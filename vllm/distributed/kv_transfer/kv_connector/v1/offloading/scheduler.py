@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import math
 import time
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import (
     Callable,
@@ -1334,7 +1335,8 @@ class OffloadingConnectorScheduler(OffloadingParent):
         back to the largest load below it that commits.
         """
         num_cached_tokens = req_status.num_locally_computed_tokens + num_hit_tokens
-        keys, positions = self._keys_to_commit(req_status, num_cached_tokens)
+        batch = self._keys_to_commit(req_status, num_cached_tokens)
+        keys, positions = batch
         if not keys:
             # Nothing to read from offloaded memory; prefill instead.
             return 0
@@ -1352,7 +1354,7 @@ class OffloadingConnectorScheduler(OffloadingParent):
                 req_status.req.request_id,
             )
             return self._plan_largest_load(
-                req_status, num_hit_tokens, max_num_new_tokens, probe, inputs
+                req_status, num_hit_tokens, max_num_new_tokens, probe, inputs, batch
             )
         if committed is None:
             logger.debug(
@@ -1392,6 +1394,7 @@ class OffloadingConnectorScheduler(OffloadingParent):
         max_num_new_tokens: int | None,
         probe: _LookupProbe,
         inputs: LoadPlanInputs,
+        refused: KeyBatch,
     ) -> int | None:
         """Plan the largest load below a refused hit that the manager commits.
 
@@ -1425,7 +1428,11 @@ class OffloadingConnectorScheduler(OffloadingParent):
         committed = None
         while hi - lo > 1:
             mid = (lo + hi) // 2
-            keys, positions = self._keys_to_commit(req_status, mid * unit)
+            if len(self._lookup_groups) == 1 and not self._sliding_window_groups:
+                count = bisect_right(refused.positions, mid * unit)
+                keys, positions = refused.keys[:count], refused.positions[:count]
+            else:
+                keys, positions = self._keys_to_commit(req_status, mid * unit)
             committed = self.manager.commit_hits(keys, positions, req_context)
             if committed is None:
                 hi = mid

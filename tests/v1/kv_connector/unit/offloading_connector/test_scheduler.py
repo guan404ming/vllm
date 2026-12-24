@@ -3550,6 +3550,39 @@ def test_waiting_cpu_hit_is_not_pinned(secondary_tiers, tmp_path, monkeypatch):
         scheduler.shutdown()
 
 
+def test_shrinking_dense_hit_reuses_the_refused_batch(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "vllm.v1.kv_offload.cpu.shared_offload_region.SHM_PATH", str(tmp_path)
+    )
+    model = tmp_path / "model"
+    OPTConfig(architectures=["OPTForCausalLM"]).save_pretrained(model)
+    scheduler, manager = _make_tiering_engine_scheduler(
+        [{"type": "example"}], model=str(model)
+    )
+    reads = []
+
+    class CountingHashes(list[BlockHash]):
+        def __getitem__(self, index):
+            reads.append(index)
+            return super().__getitem__(index)
+
+    try:
+        request = create_request(num_tokens=129, block_size=4)
+        keys = [make_offload_key(h, 0) for h in request.block_hashes]
+        secondary = manager.secondary_tiers[0]
+        assert isinstance(secondary, ExampleSecondaryTierManager)
+        secondary.chunks.update(dict.fromkeys(keys, True))
+        request.block_hashes = CountingHashes(request.block_hashes)
+        scheduler.add_request(request)
+        scheduler.schedule()
+        state = scheduler.connector.connector_scheduler._req_status[request.request_id]
+        assert state.committed_plan is not None
+        assert state.committed_plan.keys == tuple(keys[:16])
+        assert reads.count(1) <= 4
+    finally:
+        scheduler.shutdown()
+
+
 def test_waiting_secondary_hit_is_promoted_then_not_pinned(tmp_path, monkeypatch):
     """A hit held only by the secondary tier is committed while the free GPU
     blocks cannot hold it, so it is promoted as the request waits. Once it is
