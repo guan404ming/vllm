@@ -558,15 +558,10 @@ class RequestRunner:
 
     def _parse_transfers(self):
         for src_spec, dst_spec in self.offloading_spec.get_flushed_transfers():
-            if isinstance(src_spec, GPULoadStoreSpec):
-                # store flush
-                for block_id in src_spec.block_ids:
-                    self.flushed_gpu_blocks.add(self.gpu_blocks[block_id.item()])
-            else:
-                # load flush
-                assert isinstance(dst_spec, GPULoadStoreSpec)
-                for block_id in dst_spec.block_ids:
-                    self.flushed_gpu_blocks.add(self.gpu_blocks[block_id.item()])
+            gpu_spec = src_spec if isinstance(src_spec, GPULoadStoreSpec) else dst_spec
+            assert isinstance(gpu_spec, GPULoadStoreSpec)
+            for block_id in gpu_spec.iter_block_ids():
+                self.flushed_gpu_blocks.add(self.gpu_blocks[block_id])
 
         blocks_per_chunk = self.blocks_per_chunk
 
@@ -583,11 +578,8 @@ class RequestRunner:
 
             assert isinstance(offload_spec, MockLoadStoreSpec)
             assert isinstance(gpu_spec, GPULoadStoreSpec)
-            assert len(gpu_spec.group_sizes) == self.num_kv_groups
-
-            gpu_blocks: list[GPUBlock] = []
-            for block_id in gpu_spec.block_ids:
-                gpu_blocks.append(self.gpu_blocks[block_id.item()])
+            assert len(gpu_spec.groups) == self.num_kv_groups
+            gpu_blocks = [self.gpu_blocks[b] for b in gpu_spec.iter_block_ids()]
 
             # list of (offload_key, sub_block_offset)
             offload_addresses: list[Any] = []
@@ -595,18 +587,12 @@ class RequestRunner:
                 for sub_block_idx in range(blocks_per_chunk):
                     offload_addresses.append((offload_key, sub_block_idx))
 
-            assert gpu_spec.block_indices is not None
-            assert len(gpu_spec.block_indices) == self.num_kv_groups
-
-            gpu_block_offset = 0
             offload_address_offset = 0
-            for group_size, logical_offset in zip(
-                gpu_spec.group_sizes, gpu_spec.block_indices
-            ):
-                gpu_block_end_offset = gpu_block_offset + group_size
-                assert gpu_block_end_offset <= len(gpu_blocks)
-
-                offload_addresses_to_skip = logical_offset % blocks_per_chunk
+            for group in gpu_spec.groups:
+                group_size = len(group.block_ids)
+                if not group_size:
+                    continue
+                offload_addresses_to_skip = group.block_offset % blocks_per_chunk
                 offload_addresses_end_offset = (
                     offload_address_offset + offload_addresses_to_skip + group_size
                 )
@@ -619,10 +605,9 @@ class RequestRunner:
                     ]
                 )
 
-                gpu_block_offset += group_size
                 offload_address_offset += group_size
 
-            assert gpu_block_offset == len(gpu_blocks)
+            assert len(gpu_blocks) == len(offload_addresses)
             assert offload_address_offset == len(offload_addresses)
 
             transfer_summary = TransferSummary(gpu_blocks, offload_addresses)

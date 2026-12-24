@@ -23,6 +23,7 @@ from vllm.v1.kv_offload.base import (
     CanonicalKVCacheRef,
     CanonicalKVCaches,
     CanonicalKVCacheTensor,
+    DevicePointerGroup,
     DevicePointers,
     make_offload_key,
 )
@@ -382,9 +383,7 @@ def test_flush_preserves_failed_store_for_completion_poll(worker, fake, kv_cache
     device_ptrs = DevicePointers(
         ptrs=np.array([tensor.data_ptr()], dtype=np.uint64),
         sizes=np.array([_PAGE_SIZE], dtype=np.uint64),
-        group_block_counts=(1,),
-        group_data_ref_counts=(1,),
-        block_indices=(0,),
+        groups=[DevicePointerGroup(1, 1, 0)],
     )
     key = make_offload_key(b"failed-store", 0)
     fake.fail = "Write"
@@ -444,9 +443,7 @@ def test_failed_store_flush_waits_for_remaining_io(
                 dtype=np.uint64,
             ),
             sizes=np.full(len(blocks), _PAGE_SIZE, dtype=np.uint64),
-            group_block_counts=(len(blocks),),
-            group_data_ref_counts=(1,),
-            block_indices=(0,),
+            groups=[DevicePointerGroup(len(blocks), 1, 0)],
         )
 
     keys = [make_offload_key(name, 0) for name in (b"failed", b"pending")]

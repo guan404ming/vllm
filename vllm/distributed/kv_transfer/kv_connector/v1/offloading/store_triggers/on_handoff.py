@@ -23,7 +23,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.store_triggers.boun
 )
 from vllm.v1.core.sched.output import SchedulerOutput
 from vllm.v1.kv_cache_interface import get_reusable_prefix_length
-from vllm.v1.kv_offload.base import GPULoadStoreSpec, StoreTrigger
+from vllm.v1.kv_offload.base import GPUBlockGroup, GPULoadStoreSpec, StoreTrigger
 
 
 class OnHandoffStoreHandler(StoreTriggerHandler):
@@ -168,33 +168,24 @@ class OnHandoffStoreHandler(StoreTriggerHandler):
             if not store_output.keys_to_store:
                 continue
 
-            for group_config, key in zip(self._config.kv_group_configs, keys):
-                if key in store_output.keys_to_store:
-                    self._events_tracker.record_partial_store(
-                        req, group_config, boundary, key
-                    )
-
-            group_by_key = {
-                key: config_group_idx for config_group_idx, key in enumerate(keys)
-            }
-            accepted_groups = [group_by_key[key] for key in store_output.keys_to_store]
-            group_sizes = [0] * len(self._config.kv_group_configs)
-            block_indices = [0] * len(self._config.kv_group_configs)
-            for config_group_idx in accepted_groups:
-                group_sizes[config_group_idx] = 1
-                block_indices[config_group_idx] = group_block_idx[config_group_idx]
-            source_blocks = [
-                block_ids[config_group_idx] for config_group_idx in accepted_groups
-            ]
+            groups = []
+            source_blocks = []
+            for group_config, key, block_id, block_idx in zip(
+                self._config.kv_group_configs, keys, block_ids, group_block_idx
+            ):
+                if key not in store_output.keys_to_store:
+                    groups.append(GPUBlockGroup([]))
+                    continue
+                self._events_tracker.record_partial_store(
+                    req, group_config, boundary, key
+                )
+                groups.append(GPUBlockGroup([block_id], block_idx))
+                source_blocks.append(block_id)
 
             sink.add_job(
                 req_id,
                 dict.fromkeys(store_output.keys_to_store, boundary),
-                GPULoadStoreSpec(
-                    source_blocks,
-                    group_sizes=group_sizes,
-                    block_indices=block_indices,
-                ),
+                GPULoadStoreSpec(groups),
                 store_output.store_spec,
                 fenced_block_ids=source_blocks,
             )

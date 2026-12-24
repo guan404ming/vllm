@@ -67,6 +67,7 @@ from vllm.v1.core.single_type_kv_cache_manager import (
 from vllm.v1.kv_cache_interface import KVCacheConfig, get_reusable_prefix_length
 from vllm.v1.kv_offload.base import (
     CompletedTransfer,
+    GPUBlockGroup,
     GPULoadStoreSpec,
     LoadStoreSpec,
     LookupResult,
@@ -2113,10 +2114,7 @@ class OffloadingConnectorScheduler(OffloadingParent):
         keys_to_load: list[OffloadKey] = []
         positions: list[int] = []
         req_status.load_key_ranges.clear()
-        dst_block_ids: list[int] = []
-        # per group
-        group_sizes: list[int] = []
-        block_indices: list[int] = []
+        groups: list[GPUBlockGroup] = []
         for group_config, group_state in zip(
             self.config.kv_group_configs, req_status.group_states
         ):
@@ -2192,12 +2190,15 @@ class OffloadingConnectorScheduler(OffloadingParent):
                         )
                         req_status.load_key_ranges.append((range_start, range_end, key))
 
-            dst_block_ids.extend(
+            block_ids = [
                 block.block_id
                 for block in group_blocks[load_start_gpu_block_idx:num_gpu_blocks]
+            ]
+            groups.append(GPUBlockGroup(block_ids, load_start_gpu_block_idx))
+            # Null slots preserve transfer offsets and are excluded from fences.
+            self._current_batch_write_candidate_block_ids.update(
+                bid for bid in block_ids if bid != 0
             )
-            group_sizes.append(num_pending_gpu_blocks)
-            block_indices.append(load_start_gpu_block_idx)
 
         for handler in self._store_handlers.values():
             handler.on_load_scheduled(req_status, num_cached_tokens)
@@ -2208,20 +2209,11 @@ class OffloadingConnectorScheduler(OffloadingParent):
             req_status.make_req_context(),
         )
         req_status.committed_plan = None
-        dst_spec = GPULoadStoreSpec(
-            dst_block_ids, group_sizes=group_sizes, block_indices=block_indices
-        )
-
-        # Null slots preserve transfer offsets and are excluded from fences.
-        self._current_batch_write_candidate_block_ids.update(
-            bid for bid in dst_block_ids if bid != 0
-        )
-
         load_job_id = self._generate_job_id()
         self._current_batch_load_jobs[load_job_id] = TransferJob(
             req_id=request.request_id,
             src_spec=src_spec,
-            dst_spec=dst_spec,
+            dst_spec=GPULoadStoreSpec(groups),
             sync=sync_load,
         )
         # a load can only be issued when no other jobs are pending.

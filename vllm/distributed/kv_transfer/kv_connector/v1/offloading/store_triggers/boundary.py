@@ -17,7 +17,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.store_triggers.base
     StoreJobSink,
 )
 from vllm.utils.math_utils import round_down
-from vllm.v1.kv_offload.base import GPULoadStoreSpec
+from vllm.v1.kv_offload.base import GPUBlockGroup, GPULoadStoreSpec
 from vllm.v1.request import RequestStatus
 
 
@@ -144,20 +144,14 @@ def build_aligned_boundary_store_jobs(
             if not store_output.keys_to_store:
                 continue
 
-            group_sizes = [0] * num_groups
-            group_sizes[config_group_idx] = 1
-            block_indices = [0] * num_groups
-            block_indices[config_group_idx] = (
-                boundary // group_config.tokens_per_block - 1
+            groups = [GPUBlockGroup([]) for _ in range(num_groups)]
+            groups[config_group_idx] = GPUBlockGroup(
+                [block_id], boundary // group_config.tokens_per_block - 1
             )
             sink.add_job(
                 req_id,
                 {key: boundary},
-                GPULoadStoreSpec(
-                    [block_id],
-                    group_sizes=group_sizes,
-                    block_indices=block_indices,
-                ),
+                GPULoadStoreSpec(groups),
                 store_output.store_spec,
                 # A finished source already has its bytes and may be reused
                 # this step. A handoff can be produced by this step's CoW.

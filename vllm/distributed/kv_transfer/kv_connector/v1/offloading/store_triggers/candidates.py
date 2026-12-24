@@ -21,6 +21,7 @@ from vllm.v1.core.kv_cache_coordinator import replay_boundaries
 from vllm.v1.core.sched.output import SchedulerOutput
 from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
 from vllm.v1.kv_offload.base import (
+    GPUBlockGroup,
     GPULoadStoreSpec,
     LoadStoreSpec,
     OffloadKey,
@@ -201,9 +202,7 @@ def _emit_store_job(
     """Build the GPU spec and fencing lists for one job and add it to the sink."""
     req = req_status.req
     blocks_per_chunk = config.blocks_per_chunk
-    group_sizes: list[int] = []
-    block_indices: list[int] = []
-    src_block_ids: list[int] = []
+    groups: list[GPUBlockGroup] = []
     fenced_block_ids: list[int] = []
     deferred_fence_block_ids: list[int] = []
 
@@ -214,12 +213,9 @@ def _emit_store_job(
     ):
         fence_now = group_config.frees_running_blocks
         block_ids = group_state.block_ids
-        num_group_blocks = 0
-        start_gpu_block_idx: int | None = None
+        src_block_ids: list[int] = []
         for chunk_idx, offload_key in chunks:
             gpu_block_idx = chunk_idx * blocks_per_chunk
-            if start_gpu_block_idx is None:
-                start_gpu_block_idx = gpu_block_idx
             live_suffix_start = 0
             for i in range(blocks_per_chunk):
                 block_id = block_ids[gpu_block_idx + i]
@@ -228,7 +224,6 @@ def _emit_store_job(
                 # chunk. The null GPU block is zeroed and can be copied
                 # safely; it must not be fenced as a live allocation.
                 src_block_ids.append(block_id)
-                num_group_blocks += 1
                 if block_id == 0:
                     live_suffix_start = i + 1
                     continue
@@ -240,17 +235,13 @@ def _emit_store_job(
                 req, group_config, chunk_idx, offload_key, live_suffix_start
             )
 
-        group_sizes.append(num_group_blocks)
-        block_indices.append(start_gpu_block_idx or 0)
+        block_offset = chunks[0][0] * blocks_per_chunk if chunks else 0
+        groups.append(GPUBlockGroup(src_block_ids, block_offset))
 
     sink.add_job(
         req.request_id,
         positions,
-        GPULoadStoreSpec(
-            src_block_ids,
-            group_sizes=group_sizes,
-            block_indices=block_indices,
-        ),
+        GPULoadStoreSpec(groups),
         dst_spec,
         fenced_block_ids=fenced_block_ids or None,
         deferred_fence_block_ids=deferred_fence_block_ids or None,

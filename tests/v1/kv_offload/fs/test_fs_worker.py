@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from vllm.v1.kv_offload.base import DevicePointers, make_offload_key
+from vllm.v1.kv_offload.base import DevicePointerGroup, DevicePointers, make_offload_key
 from vllm.v1.kv_offload.file_mapper import FileMapper
 from vllm.v1.kv_offload.fs import worker as fs_worker
 from vllm.v1.kv_offload.fs.common import FSLoadStoreSpec
@@ -66,7 +66,7 @@ def test_store_preserves_layers_with_different_page_sizes(monkeypatch):
 
     monkeypatch.setattr(torch, "Event", lambda: MagicMock(record=MagicMock()))
     worker = RecordingFSWorker(blocks_per_file=2)
-    ptrs = _make_device_ptrs(2, 2, 8192, (0,))
+    ptrs = _make_device_ptrs(2, 2, 8192, 0)
     ptrs.sizes[2:] = 4096
     worker.submit_store(1, ptrs, FSLoadStoreSpec(_keys(1)))
 
@@ -78,7 +78,7 @@ def _make_device_ptrs(
     n_blocks: int,
     n_data_refs: int,
     block_size: int,
-    block_indices: tuple[int, ...],
+    block_offset: int,
 ) -> DevicePointers:
     """Build a single-group DevicePointers with sequential fake pointers."""
     n_ops = n_blocks * n_data_refs
@@ -87,14 +87,12 @@ def _make_device_ptrs(
     return DevicePointers(
         ptrs=ptrs,
         sizes=sizes,
-        group_block_counts=(n_blocks,),
-        group_data_ref_counts=(n_data_refs,),
-        block_indices=block_indices,
+        groups=[DevicePointerGroup(n_blocks, n_data_refs, block_offset)],
     )
 
 
 def test_offset_within_single_file(monkeypatch):
-    """blocks_per_file=3, block_indices=(1,), 2 blocks → 1 file at positions 1,2."""
+    """blocks_per_file=3, block_offset=1, 2 blocks → 1 file at positions 1,2."""
     import torch
 
     monkeypatch.setattr(torch, "Event", lambda: MagicMock(record=MagicMock()))
@@ -102,7 +100,7 @@ def test_offset_within_single_file(monkeypatch):
     worker = RecordingFSWorker(blocks_per_file=3)
     block_size = 64
     device_ptrs = _make_device_ptrs(
-        n_blocks=2, n_data_refs=1, block_size=block_size, block_indices=(1,)
+        n_blocks=2, n_data_refs=1, block_size=block_size, block_offset=1
     )
     keys = _keys(1)
 
@@ -119,7 +117,7 @@ def test_offset_within_single_file(monkeypatch):
 
 
 def test_offset_spanning_two_files(monkeypatch):
-    """blocks_per_file=3, block_indices=(2,), 3 blocks → 2 files.
+    """blocks_per_file=3, block_offset=2, 3 blocks → 2 files.
 
     First file: 1 block at position 2.
     Second file: 2 blocks at positions 0,1.
@@ -131,7 +129,7 @@ def test_offset_spanning_two_files(monkeypatch):
     worker = RecordingFSWorker(blocks_per_file=3)
     block_size = 64
     device_ptrs = _make_device_ptrs(
-        n_blocks=3, n_data_refs=1, block_size=block_size, block_indices=(2,)
+        n_blocks=3, n_data_refs=1, block_size=block_size, block_offset=2
     )
     keys = _keys(2)
 
@@ -319,18 +317,12 @@ def test_wait_drains_remaining_completions_before_raising(
 
     if separate_job:
         worker = _ScriptedFSWorker([[failed], [pending]])
-        worker.submit_load(
-            1, FSLoadStoreSpec(_keys(1)), _make_device_ptrs(1, 1, 64, (0,))
-        )
-        worker.submit_load(
-            2, FSLoadStoreSpec(_keys(1)), _make_device_ptrs(1, 1, 64, (0,))
-        )
+        worker.submit_load(1, FSLoadStoreSpec(_keys(1)), _make_device_ptrs(1, 1, 64, 0))
+        worker.submit_load(2, FSLoadStoreSpec(_keys(1)), _make_device_ptrs(1, 1, 64, 0))
         job_ids = {1, 2}
     else:
         worker = _ScriptedFSWorker([[failed, pending]])
-        worker.submit_load(
-            1, FSLoadStoreSpec(_keys(2)), _make_device_ptrs(2, 1, 64, (0,))
-        )
+        worker.submit_load(1, FSLoadStoreSpec(_keys(2)), _make_device_ptrs(2, 1, 64, 0))
         job_ids = {1}
 
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -361,8 +353,8 @@ def test_shutdown_drains_remaining_io_after_failed_transfer(monkeypatch):
     same_job_pending._on_wait = lambda: worker.events.append("same_job_finished")
     other_job_pending._on_wait = lambda: worker.events.append("other_job_finished")
 
-    worker.submit_store(1, _make_device_ptrs(2, 1, 64, (0,)), FSLoadStoreSpec(_keys(2)))
-    worker.submit_store(2, _make_device_ptrs(1, 1, 64, (0,)), FSLoadStoreSpec(_keys(1)))
+    worker.submit_store(1, _make_device_ptrs(2, 1, 64, 0), FSLoadStoreSpec(_keys(2)))
+    worker.submit_store(2, _make_device_ptrs(1, 1, 64, 0), FSLoadStoreSpec(_keys(1)))
 
     worker.shutdown()
 

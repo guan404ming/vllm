@@ -31,6 +31,7 @@ from vllm.v1.kv_offload.base import (
     CanonicalKVCacheRef,
     CanonicalKVCaches,
     CanonicalKVCacheTensor,
+    GPUBlockGroup,
     GPULoadStoreSpec,
     LoadStoreSpec,
     OffloadingManager,
@@ -156,9 +157,7 @@ def _store_metadata(
         store_jobs={
             job_id: TransferJob(
                 req_id="req",
-                src_spec=GPULoadStoreSpec(
-                    [src_block_id], group_sizes=(1,), block_indices=(0,)
-                ),
+                src_spec=GPULoadStoreSpec([GPUBlockGroup([src_block_id])]),
                 dst_spec=dst_spec if dst_spec is not None else LoadStoreSpec(),
             )
         },
@@ -172,7 +171,7 @@ def _load_metadata(job_id: int, sync: bool = False) -> OffloadingConnectorMetada
             job_id: TransferJob(
                 req_id="req",
                 src_spec=LoadStoreSpec(),
-                dst_spec=GPULoadStoreSpec([0], group_sizes=(1,), block_indices=(0,)),
+                dst_spec=GPULoadStoreSpec([GPUBlockGroup([0])]),
                 sync=sync,
             )
         },
@@ -1243,7 +1242,7 @@ def test_preemption_store_runs_async_and_fences_on_later_reuse():
         assert {(r.job_id, r.success) for r in finished} == {(1, True), (2, True)}
 
         load_ptrs = resolve_device_pointers(
-            GPULoadStoreSpec([3, 4], group_sizes=(2,), block_indices=(0,)),
+            GPULoadStoreSpec([GPUBlockGroup([3, 4])]),
             connector_worker._kv_caches,
         )
         assert worker.submit_load(3, CPULoadStoreSpec([0, 1]), load_ptrs)
@@ -1287,7 +1286,7 @@ def test_reset_flushed_store_is_not_overwritten_by_stale_deferred_store():
         assert {(r.job_id, r.success) for r in finished} == {(1, True), (2, True)}
 
         load_ptrs = resolve_device_pointers(
-            GPULoadStoreSpec([3], group_sizes=(1,), block_indices=(0,)),
+            GPULoadStoreSpec([GPUBlockGroup([3])]),
             connector_worker._kv_caches,
         )
         assert worker.submit_load(3, CPULoadStoreSpec([0]), load_ptrs)
@@ -1306,7 +1305,7 @@ def test_make_compute_wait_orders_the_compute_stream_after_a_flushed_copy():
     connector_worker, _ = _make_worker(_kv_cache_config(1))
     worker = _cpu_worker(connector_worker)
     device_ptrs = resolve_device_pointers(
-        GPULoadStoreSpec([0], group_sizes=(1,), block_indices=(0,)),
+        GPULoadStoreSpec([GPUBlockGroup([0])]),
         connector_worker._kv_caches,
     )
     assert worker.submit_store(1, device_ptrs, CPULoadStoreSpec([0]))

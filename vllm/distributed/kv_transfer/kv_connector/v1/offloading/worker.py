@@ -361,7 +361,7 @@ class OffloadingConnectorWorker:
             # Its request already ran this step on the unloaded KV.
             raise RuntimeError(f"KV offload sync load job {job_id} failed")
         if self._block_error_recovery:
-            self._load_error_block_ids.update(int(b) for b in load.dst_spec.block_ids)
+            self._load_error_block_ids.update(load.dst_spec.iter_block_ids())
         else:
             self._failed_recving.add(load.req_id)
         return load.req_id

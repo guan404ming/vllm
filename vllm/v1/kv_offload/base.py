@@ -3,7 +3,7 @@
 """Core abstractions for KV cache offloading in vLLM v1."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, fields
 from enum import Enum, auto
@@ -698,7 +698,7 @@ class OffloadingManager(ABC):
 class BlockIDsLoadStoreSpec(LoadStoreSpec, ABC):
     """Spec for loading/storing KV blocks from given block numbers.
 
-    Subclass semantics differ: GPULoadStoreSpec.block_ids are GPU block
+    Subclass semantics differ: GPUBlockGroup.block_ids are GPU block
     indices; CPULoadStoreSpec.block_ids are CPU cache chunk indices.
     """
 
@@ -709,39 +709,24 @@ class BlockIDsLoadStoreSpec(LoadStoreSpec, ABC):
         return repr(self.block_ids)
 
 
-class GPULoadStoreSpec(BlockIDsLoadStoreSpec):
-    """Spec for loading/storing a KV block to GPU memory.
+class GPUBlockGroup(BlockIDsLoadStoreSpec):
+    def __init__(self, block_ids: list[int], block_offset: int = 0):
+        super().__init__(block_ids)
+        self.block_offset = block_offset
 
-    If there are multiple KV groups, the blocks are expected to be
-    ordered by the group index.
-    In that case, group_sizes[i] determines the number of blocks
-    per the i-th KV group, and thus sum(group_sizes) == len(block_ids).
-    group_sizes=None indicates a single KV group.
 
-    If block_indices is given, each group (determined by group_sizes) of block IDs
-    corresponds to logically contiguous blocks, e.g. blocks 5-10 of a request,
-    except that a spec may omit whole chunks while preserving each
-    retained chunk's within-chunk block layout.
-    block_indices[i] is the block index of the first block in group #i.
-    Thus, len(block_indices) == len(group_sizes) = number of KV cache groups.
-    This information is required in order to support off/loading from offloaded blocks
-    which are larger than GPU blocks.
-    In such cases, the first GPU block per each group may be unaligned to the offloaded
-    block size, and so knowing block_indices[i] allows the worker to correctly
-    skip part of the first matching offloaded block.
+@dataclass(slots=True)
+class GPULoadStoreSpec(LoadStoreSpec):
+    """GPU blocks in KV group order. Each group's block offset is the logical
+    index of its first block. A group may omit whole chunks but keeps the
+    within-chunk layout so a worker can skip a partial first chunk.
     """
 
-    def __init__(
-        self,
-        block_ids: list[int],
-        group_sizes: Sequence[int],
-        block_indices: Sequence[int],
-    ):
-        super().__init__(block_ids)
-        assert sum(group_sizes) == len(block_ids)
-        assert len(block_indices) == len(group_sizes)
-        self.group_sizes: Sequence[int] = group_sizes
-        self.block_indices: Sequence[int] = block_indices
+    groups: list[GPUBlockGroup]
+
+    def iter_block_ids(self) -> Iterator[int]:
+        for group in self.groups:
+            yield from group.block_ids.tolist()
 
 
 @dataclass(slots=True)
@@ -835,6 +820,12 @@ class CanonicalKVCaches:
     group_data_refs: list[list[CanonicalKVCacheRef]]
 
 
+class DevicePointerGroup(NamedTuple):
+    group_size: int
+    n_data_refs: int
+    block_offset: int
+
+
 @dataclass(slots=True)
 class DevicePointers:
     """Pre-resolved device pointers for a transfer.
@@ -848,9 +839,7 @@ class DevicePointers:
 
     ptrs: np.ndarray  # uint64, device memory addresses
     sizes: np.ndarray  # uint64, byte sizes per copy op
-    group_block_counts: tuple[int, ...]  # device blocks per group
-    group_data_ref_counts: tuple[int, ...]  # data_refs per group
-    block_indices: tuple[int, ...]  # logical block offset per group
+    groups: list[DevicePointerGroup]
 
 
 class DevicePointerGroupInfo(NamedTuple):
