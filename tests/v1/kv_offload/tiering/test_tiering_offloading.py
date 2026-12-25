@@ -2538,6 +2538,18 @@ class TestTieringOffloadingManager:
         self._simulate_on_schedule_end()
         assert _CTX.req_id in self.manager._promotion_failed_requests
 
+    def test_commit_skips_resident_scan_when_both_plans_fit(self, manager_setup):
+        resident, first, second = to_keys([1, 2, 3])
+        other = ReqContext(req_id="other")
+        self._start_request()
+        self._start_request(other)
+        self._write_primary([resident])
+        self.secondary_tier1.chunks.update({first: True, second: True})
+        assert self.manager.commit_hits([resident, first], [16, 32], _CTX) is not None
+        with patch.object(self.primary_tier, "is_evictable") as check:
+            self._commit_promotion([second], other)
+            check.assert_not_called()
+
     def test_commit_counts_the_residents_its_promotion_pins(self, manager_setup):
         """A promoting commit needs room for its evictable residents too, since
         its slot claim pins them before it allocates."""
@@ -3105,12 +3117,8 @@ class TestTieringOffloadingManager:
         assert (
             self.manager.commit_hits(plan_a, positions_for(plan_a), ctx_a) is not None
         )
-        count_residents = MagicMock(
-            wraps=self.manager._count_pending_evictable_residents
-        )
-        monkeypatch.setattr(
-            self.manager, "_count_pending_evictable_residents", count_residents
-        )
+        count_residents = MagicMock(wraps=self.manager._pending_resident_bound)
+        monkeypatch.setattr(self.manager, "_pending_resident_bound", count_residents)
 
         claim = self.manager._claim([first, second], {}, ctx_b, 0, kind=JobKind.SERVE)
 
