@@ -14,6 +14,9 @@ from tests.v1.kv_connector.unit.offloading_connector.utils import (
 from tests.v1.kv_connector.unit.utils import (
     EOS_TOKEN_ID,
     create_model_runner_output,
+    create_request,
+    create_scheduler,
+    create_vllm_config,
 )
 from tests.v1.kv_offload.conftest import make_offloading_config
 from vllm.config import SpeculativeConfig
@@ -33,10 +36,12 @@ from vllm.v1.kv_offload.base import (
     OffloadKey,
     PrepareStoreOutput,
     StoreTrigger,
+    make_offload_key,
 )
 from vllm.v1.kv_offload.cpu.common import CPULoadStoreSpec
 from vllm.v1.kv_offload.cpu.manager import CPUOffloadingManager
 from vllm.v1.kv_offload.cpu.spec import CPUOffloadingSpec
+from vllm.v1.kv_offload.fs.common import FSLoadStoreSpec
 from vllm.v1.kv_offload.fs.spec import FSOffloadingSpec
 from vllm.v1.kv_offload.tiering.spec import TieringOffloadingSpec
 from vllm.v1.request import RequestStatus
@@ -120,18 +125,15 @@ def test_store_trigger_config_and_allowed_specs(tmp_path):
     assert tiering_spec.store_triggers == (StoreTrigger.ON_PREEMPTION,)
     assert tiering_spec.offload_prompt_only is False
 
-    # FSOffloadingSpec still only allows on_compute.
-    with pytest.raises(ValueError, match="Invalid store_trigger"):
-        FSOffloadingSpec(
-            make_offloading_config(
-                spec_name="FSOffloadingSpec",
-                cpu_bytes_to_use=None,
-                extra_config={
-                    "root_dir": str(tmp_path),
-                    "store_trigger": "on_preemption",
-                },
-            )
+    fs_spec = FSOffloadingSpec(
+        make_offloading_config(
+            spec_name="FSOffloadingSpec",
+            cpu_bytes_to_use=None,
+            extra_config={"root_dir": str(tmp_path), "store_trigger": "on_preemption"},
         )
+    )
+    assert fs_spec.store_triggers == (StoreTrigger.ON_PREEMPTION,)
+    assert fs_spec.offload_prompt_only is False
 
 
 @pytest.mark.parametrize(
@@ -947,6 +949,44 @@ def test_preemption_hybrid_swa_evicts_obsolete_window_chunks(request_runner):
     (load_job,) = resume_meta.load_jobs.values()
     assert isinstance(load_job.dst_spec, GPULoadStoreSpec)
     assert load_job.dst_spec.group_sizes == [2, 6]
+
+
+def test_direct_fs_preemption_flushes_only_the_reused_chunk(tmp_path):
+    config = create_vllm_config(
+        block_size=4,
+        kv_connector="OffloadingConnector",
+        kv_role="kv_both",
+        kv_connector_extra_config={
+            "spec_name": "FSOffloadingSpec",
+            "root_dir": str(tmp_path),
+            "store_trigger": "on_preemption",
+            "blocks_per_chunk": 2,
+            "access_mode": "write",
+        },
+    )
+    config.scheduler_config.async_scheduling = False
+    sched = create_scheduler(config, num_blocks=9)
+    try:
+        sched.add_request(create_request(request_id=0, num_tokens=16, block_size=4))
+        req = create_request(request_id=1, num_tokens=16, block_size=4)
+        sched.add_request(req)
+        out = sched.schedule()
+        meta = out.kv_connector_metadata
+        assert isinstance(meta, OffloadingConnectorMetadata) and not meta.store_jobs
+        _complete_step(sched, out, token_id=10)
+
+        out = sched.schedule()
+        assert out.preempted_req_ids == {req.request_id}
+        meta = out.kv_connector_metadata
+        assert isinstance(meta, OffloadingConnectorMetadata)
+        (urgent,) = meta.jobs_to_flush or ()
+        (background,) = set(meta.store_jobs) - {urgent}
+        for job_id, block_idx in ((urgent, 3), (background, 1)):
+            dst = meta.store_jobs[job_id].dst_spec
+            assert isinstance(dst, FSLoadStoreSpec)
+            assert dst.keys == [make_offload_key(req.block_hashes[block_idx], 0)]
+    finally:
+        sched.shutdown()
 
 
 def test_preemption_split_keeps_multiblock_chunk_atomic(request_runner):

@@ -145,10 +145,11 @@ class FSOffloadingManager(OffloadingManager):
         trigger: StoreTrigger,
         drain: bool = False,
     ) -> PrepareStoreOutput | None:
-        keys_to_store = [
-            k for k in keys if k not in self._index and k not in self._storing
-        ]
-        self._storing.update(keys_to_store)
+        keys_to_store = []
+        for key in keys:
+            if key not in self._index and key not in self._storing:
+                self._storing.add(key)
+                keys_to_store.append(key)
         # Empty, not None: None counts as an allocation failure.
         return PrepareStoreOutput(
             keys_to_store=keys_to_store,

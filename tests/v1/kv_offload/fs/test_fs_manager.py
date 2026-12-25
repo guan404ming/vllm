@@ -150,7 +150,7 @@ def test_in_flight_store_is_pending_and_not_restored(manager):
     """A key whose store is in flight looks up as HIT_PENDING and is not
     handed out to a second store job."""
     key = _key(1)
-    first = manager.prepare_store([key], [16], _CTX, trigger=_TRIGGER)
+    first = manager.prepare_store([key, key], [16, 16], _CTX, trigger=_TRIGGER)
     assert first is not None and first.keys_to_store == [key]
 
     assert manager.lookup([key], _CTX)[0] is LookupResult.HIT_PENDING
