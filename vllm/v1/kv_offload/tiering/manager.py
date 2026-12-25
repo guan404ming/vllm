@@ -1297,7 +1297,7 @@ class TieringOffloadingManager(OffloadingManager):
         ) and not self._admit_promotions(
             state,
             [key for _, key in to_promote],
-            self._count_pending_evictable_residents(to_pin),
+            self._pending_resident_bound(len(to_promote), to_pin),
         ):
             self._release_plan(req_id)
             return None
@@ -1468,7 +1468,7 @@ class TieringOffloadingManager(OffloadingManager):
             key: Chunk to promote
             position: The key's end-token position, if known.
             req_context: Per-request context forwarded to the promotion job.
-            num_pending_residents: Precomputed count of evictable residents
+            num_pending_residents: Upper bound on evictable residents
                 that pending promotions will pin before allocating.
 
         Returns:
@@ -1517,15 +1517,26 @@ class TieringOffloadingManager(OffloadingManager):
         for req_id, offload_keys in pending_promotions:
             yield from self._plans_awaiting_promotion(req_id, offload_keys)
 
-    def _count_pending_evictable_residents(
+    def _available_promotion_slots(self) -> int:
+        return self.primary_tier.get_num_available_chunks() - len(
+            self._unallocated_promotion_keys
+        )
+
+    def _pending_resident_bound(
         self,
+        num_promotions: int,
         residents: Collection[OffloadKey] = (),
     ) -> int:
-        """Count evictable primary chunks that `residents` and plans with
-        unmaterialized promotions will pin before allocating."""
-        pending_residents = set(residents)
+        """Bound the evictable residents that pending plans will pin. Count
+        distinct evictable keys only if plan lengths alone cannot prove that
+        all promotions fit. is_pending_alloc excludes cancelled and failed jobs."""
+        plans: list[Collection[OffloadKey]] = [residents]
         for state in self._pending_promotion_plans():
-            pending_residents.update(state.plan_sources)
+            plans.append(state.plan_sources)
+        bound = sum(map(len, plans))
+        if num_promotions + bound <= self._available_promotion_slots():
+            return bound
+        pending_residents: set[OffloadKey] = set().union(*plans)
         return sum(
             bool(self.primary_tier.is_evictable(key)) for key in pending_residents
         )
@@ -1538,7 +1549,7 @@ class TieringOffloadingManager(OffloadingManager):
     ) -> bool:
         """Whether the request may promote every one of `keys` and the primary
         tier fits them besides the promotions yet to claim a slot.
-        `num_pending_residents` counts the evictable residents of this request
+        `num_pending_residents` bounds the evictable residents of this request
         and other plans with unmaterialized promotions, since each claim pins
         its plan's residents before allocating. An earlier failed promotion
         refuses the request only if `keys` is non-empty."""
@@ -1546,10 +1557,9 @@ class TieringOffloadingManager(OffloadingManager):
             return False
         if any(self._promotion_cannot_hit(key) for key in keys):
             return False
-        num_needed = (
-            len(keys) + num_pending_residents + len(self._unallocated_promotion_keys)
+        has_space = (
+            len(keys) + num_pending_residents <= self._available_promotion_slots()
         )
-        has_space = num_needed <= self.primary_tier.get_num_available_chunks()
         if keys and not has_space:
             self._metrics.on_promotion_without_space(state.req_context)
         return has_space
@@ -2213,7 +2223,7 @@ class TieringOffloadingManager(OffloadingManager):
         rejected: list[OffloadKey] = []
         # A key the primary tier cannot fit is rejected.
         num_pending_residents = (
-            self._count_pending_evictable_residents() if to_promote else 0
+            self._pending_resident_bound(len(to_promote)) if to_promote else 0
         )
         for source_tier, key in to_promote:
             if self._initiate_promotion(
