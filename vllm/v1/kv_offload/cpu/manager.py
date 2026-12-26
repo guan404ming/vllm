@@ -508,6 +508,7 @@ class CPUOffloadingManager(OffloadingManager):
         allow_partial: bool = False,
         drain: bool = False,
         record_stored: bool = False,
+        extra_protected: Iterable[OffloadKey] = (),
     ) -> PrepareStoreOutput | None:
         keys = list(keys)
         # Expire elapsed leases before eviction and re-insert, even when an idle
@@ -630,6 +631,7 @@ class CPUOffloadingManager(OffloadingManager):
                 return None
             # There is a still a chance for eviction failure as some of the
             # idle chunks might be in the protected list.
+            protected.update(extra_protected)
             evicted = self._policy.evict(num_chunks_to_evict, protected)
             if evicted is None:
                 return None
