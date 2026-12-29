@@ -105,6 +105,7 @@ from vllm.model_executor.models.utils import (
 )
 from vllm.platforms import current_platform
 from vllm.sequence import IntermediateTensors
+from vllm.utils.deep_gemm import mqa_logits_use_mx_scales
 from vllm.utils.torch_utils import direct_register_custom_op
 from vllm.v1.attention.backend import AttentionBackend, AttentionType
 from vllm.v1.attention.backends.mla.index_group import (
@@ -664,6 +665,14 @@ class DeepseekV32IndexerCache(torch.nn.Module, AttentionLayerBase):
         self.kv_cache = kv_cache.squeeze(1)
 
     def get_kv_cache_config(self, vllm_config: VllmConfig) -> KVCacheLayerConfig:
+        split_fp8 = (
+            type(self) is DeepseekV32IndexerCache
+            and self.head_dim == 132
+            and self.dtype == torch.uint8
+            and current_platform.is_cuda()
+            and not mqa_logits_use_mx_scales()
+            and vllm_config.attention_config.resolve_indexer_kv_dtype("fp8") == "fp8"
+        )
         spec = MLAAttentionSpec(
             block_size=self.cache_config.block_size,
             num_kv_heads=1,
@@ -671,13 +680,7 @@ class DeepseekV32IndexerCache(torch.nn.Module, AttentionLayerBase):
             head_size=self.head_dim,
             dtype=self.dtype,
             cache_role=SparseCacheRole.INDEXER,
-            indexer_scale_bytes=4
-            if type(self) is DeepseekV32IndexerCache
-            and self.head_dim == 132
-            and self.dtype == torch.uint8
-            and current_platform.is_cuda()
-            and vllm_config.attention_config.resolve_indexer_kv_dtype("fp8") == "fp8"
-            else 0,
+            indexer_scale_bytes=4 if split_fp8 else 0,
         )  # Only has one vector instead of K + V
         return FullAttentionManager.layer_config(spec)
 

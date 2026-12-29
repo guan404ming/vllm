@@ -1807,7 +1807,7 @@ class MLAAttention(nn.Module, AttentionLayerBase):
         kv_cache_dtype = kv_cache_dtype_str_to_dtype(
             self.kv_cache_dtype, vllm_config.model_config
         )
-        common_kwargs = dict(
+        spec = MLAAttentionSpec(
             block_size=vllm_config.cache_config.block_size,
             num_kv_heads=1,
             max_tp_shards=1,
@@ -1827,10 +1827,10 @@ class MLAAttention(nn.Module, AttentionLayerBase):
         )
         if self.sliding_window is not None:
             return SlidingWindowManager.layer_config(
-                MLAAttentionSpec(**common_kwargs), sliding_window=self.sliding_window
+                spec, sliding_window=self.sliding_window
             )
-        spec = MLAAttentionSpec(
-            **common_kwargs,
+        spec = replace(
+            spec,
             cache_role=(
                 SparseCacheRole.SPARSE if self.topk_buffer_width is not None else None
             ),
