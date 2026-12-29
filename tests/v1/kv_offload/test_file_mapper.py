@@ -6,6 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from vllm.distributed.kv_transfer.kv_connector.v1.offloading.canonical_mapping import (
+    canonical_format_id,
+)
 from vllm.v1.kv_cache_layout import KVCacheLayout
 from vllm.v1.kv_offload.base import OffloadingSpec, make_offload_key
 from vllm.v1.kv_offload.config import (
@@ -24,6 +27,8 @@ from vllm.v1.kv_offload.file_mapper import FileMapper
 
 def make_mapper_from_offloading_spec(**kwargs) -> FileMapper:
     """Build a FileMapper from a mocked spec carrying a hand-built config."""
+    layout = kwargs.get("kv_cache_layout", "LBNHC")
+    canonical = kwargs.get("canonical_layout", False)
     config = OffloadingConfig(
         groups=tuple(
             OffloadingGroupConfig(
@@ -61,8 +66,9 @@ def make_mapper_from_offloading_spec(**kwargs) -> FileMapper:
             is_parallelism_agnostic=kwargs.get("is_parallelism_agnostic", False),
         ),
         replicated_layout=kwargs.get("replicated_layout", False),
-        canonical_layout=kwargs.get("canonical_layout", False),
-        kv_cache_layout=kwargs.get("kv_cache_layout", "LBNHC"),
+        canonical_layout=canonical,
+        canonical_format=canonical_format_id(layout) if canonical else None,
+        kv_cache_layout=layout,
     )
     spec = MagicMock(spec=OffloadingSpec)
     spec.config = config

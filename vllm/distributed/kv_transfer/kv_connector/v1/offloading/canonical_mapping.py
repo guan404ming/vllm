@@ -321,21 +321,21 @@ def certify_canonical_layer(
         return None
 
     if type(spec) is MLAAttentionSpec:
-        # TP-replicated latent; CP shards its tokens across the DCP groups.
-        # Sparse indexer pages pack all tokens' keys before their scales
-        # ([K_0..K_{bs-1}][S_0..S_{bs-1}]), so they are not uniform token rows
-        # and cannot be token-interleaved across CP ranks yet.
         if (
             not issubclass(manager_cls, FullAttentionManager)
             or spec.num_head_slots is not None
             or page % bs != 0
             or tp_size % dcp_size != 0
-            or (
-                cp_size > 1
-                and (
-                    spec.cache_role is SparseCacheRole.INDEXER
-                    or spec.alignment is not None
-                )
+            or (cp_size > 1 and spec.alignment is not None)
+        ):
+            return None
+        if (
+            cp_size > 1
+            and spec.cache_role is SparseCacheRole.INDEXER
+            and (
+                pcp_size != 1
+                or bs != 64
+                or not 0 < spec.indexer_scale_bytes < page // bs
             )
         ):
             return None
@@ -402,6 +402,7 @@ def _layer_mapping(
             if (
                 row % elem
                 or kbs <= 0
+                or (ctx.dcp_size > 1 and spec.indexer_scale_bytes and kbs != bs)
                 or bs % kbs
                 or tuple(kv_cache.shape)
                 != (num_blocks * (bs // kbs), 1, kbs, row // elem)
@@ -410,10 +411,18 @@ def _layer_mapping(
                 or (kbs < bs and kv_cache.stride(0) * elem != kbs * row)
             ):
                 return None
+        regions = [ByteRegion(0, 0, row, row)]
+        if ctx.dcp_size > 1 and spec.cache_role is SparseCacheRole.INDEXER:
+            scale = spec.indexer_scale_bytes
+            key = row - scale
+            regions = [
+                ByteRegion(0, 0, key, key),
+                ByteRegion(bs * key, ctx.cp_size * bs * key, scale, scale),
+            ]
         return CanonicalPageMapping(
             canonical_page_size_bytes=ctx.cp_size * page,
             local_page_size_bytes=page,
-            runs=_interleave_cp_tokens([ByteRegion(0, 0, row, row)], bs, ctx),
+            runs=_interleave_cp_tokens(regions, bs, ctx),
             num_writers=num_writers,
             writer_index=ctx.tp_rank // ctx.dcp_size,
             parallelism_agnostic=ctx.portable,

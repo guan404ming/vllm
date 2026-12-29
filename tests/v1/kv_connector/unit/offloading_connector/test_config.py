@@ -1503,12 +1503,13 @@ def test_canonical_mla_rows_are_tp_and_dcp_independent(tp_size, dcp_size, backen
     ]
 
 
-def test_canonical_dsa_indexer_portable_across_tp_at_dcp1_and_isolated_at_dcp2():
+def test_canonical_dsa_indexer_cross_tp_namespaces():
     """DSA indexer (`[K_0..K_{bs-1}][S_0..S_{bs-1}]`) shares one canonical
-    namespace across TP sizes at DCP=1, and fails closed into an isolated
-    namespace at DCP>1."""
+    namespace across TP sizes at DCP=1."""
 
-    def build_dsa_spec(tp_size: int, dcp_size: int, backend: str = "mp"):
+    def build_dsa_spec(
+        tp_size: int, dcp_size: int, backend: str = "mp", scale_bytes: int = 0
+    ):
         block_size = 128 // dcp_size
         specs = {
             f"mla_{i}": replace(
@@ -1520,6 +1521,7 @@ def test_canonical_dsa_indexer_portable_across_tp_at_dcp1_and_isolated_at_dcp2()
             f"idx_{i}": replace(
                 _mla_spec(block_size=block_size, head_size=132, dtype=torch.uint8),
                 cache_role=SparseCacheRole.INDEXER,
+                indexer_scale_bytes=scale_bytes,
             )
             for i in range(3)
         }
@@ -1574,6 +1576,17 @@ def test_canonical_dsa_indexer_portable_across_tp_at_dcp1_and_isolated_at_dcp2()
     assert dcp2_mapper.fields["tp_size"] == 2
     assert dcp2_mapper.fields["dcp_size"] == 2
     assert dcp2_mapper.fields["parallel_agnostic"] is False
+
+    tp4, writer, first = build_dsa_spec(4, 2, scale_bytes=4)
+    tp8, reader, second = build_dsa_spec(8, 2, scale_bytes=4)
+    assert (tp4.canonical_kv_replicas, tp8.canonical_kv_replicas) == (2, 4)
+    assert (
+        writer.kv_bytes_per_chunk
+        == reader.kv_bytes_per_chunk
+        == tp1_spec.kv_bytes_per_chunk
+    )
+    assert first.base_path == second.base_path
+    assert first.base_path not in (tp1_mapper.base_path, dcp2_mapper.base_path)
 
 
 @pytest.mark.parametrize(

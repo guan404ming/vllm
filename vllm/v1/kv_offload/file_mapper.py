@@ -5,9 +5,6 @@ import hashlib
 import json
 from collections.abc import Iterable
 
-from vllm.distributed.kv_transfer.kv_connector.v1.offloading.canonical_mapping import (
-    canonical_format_id,
-)
 from vllm.v1.kv_offload.base import (
     OffloadingSpec,
     OffloadKey,
@@ -112,10 +109,8 @@ class FileMapper:
             }
             for group in config.groups
         ]
-        canonical_format = None
         if config.canonical_layout:
-            assert config.kv_cache_layout is not None
-            canonical_format = canonical_format_id(config.kv_cache_layout)
+            assert config.canonical_format is not None
         return cls(
             root_dir=root_dir,
             model_name=config.model.name,
@@ -130,7 +125,7 @@ class FileMapper:
             kv_cache_groups=kv_cache_groups,
             parallel_agnostic=parallel_agnostic,
             replicated_layout=(parallel_agnostic and config.replicated_layout),
-            canonical_format=canonical_format,
+            canonical_format=config.canonical_format,
             kv_cache_layout=config.kv_cache_layout,
         )
 

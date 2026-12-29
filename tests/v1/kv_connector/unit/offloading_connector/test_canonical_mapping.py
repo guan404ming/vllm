@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import ctypes
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -1075,8 +1076,7 @@ def test_copy_planner_dcp_writer_rotation_and_cross_interleave_reload(form):
 
 def test_dsa_indexer_split_key_scale_physical_layout_under_tp_and_dcp():
     """DSA indexer packs `[K_0..K_{bs-1}][S_0..S_{bs-1}]` (128B key + 4B scale).
-    Cross-TP at DCP=1 preserves the split layout whole, while DCP>1 fails closed
-    to per-rank opaque storage instead of interleaving 132B rows."""
+    Cross-TP at DCP=1 preserves the split layout whole."""
 
     def build_indexer_page(tokens) -> bytes:
         k_section = b"".join(
@@ -1107,8 +1107,6 @@ def test_dsa_indexer_split_key_scale_physical_layout_under_tp_and_dcp():
     assert stored_dcp1 == dcp1_page
     assert _load_one(tp1_dcp1, stored_dcp1) == dcp1_page
 
-    # DCP=2: _layer_mapping refuses token-row interleaving; derive_canonical_mappings
-    # falls back to non-portable opaque per-rank pages that preserve [K][S] intact.
     dcp2_spec = make_indexer_spec(64)
     dcp2_group = [make_kv_cache_group(["idx"], dcp2_spec)]
     dcp2_pages = [build_indexer_page(range(r, 128, 2)) for r in range(2)]
@@ -1124,3 +1122,16 @@ def test_dsa_indexer_split_key_scale_physical_layout_under_tp_and_dcp():
     )
     for rank in range(2):
         assert _load_one(dcp2_mappings[rank], opaque_stored) == dcp2_pages[rank]
+
+    spec = replace(dcp2_spec, indexer_scale_bytes=4)
+    reference = build_indexer_page(range(128))
+    for tp, interleave in ((4, 1), (8, 2)):
+        mappings = [
+            _mapping(spec, None, _ctx(r, tp=tp, dcp=2, interleave=interleave))
+            for r in range(tp)
+        ]
+        pages = [
+            build_indexer_page([t for t in range(128) if t // interleave % 2 == r % 2])
+            for r in range(tp)
+        ]
+        _assert_round_trip(mappings, pages, reference, num_writers=tp // 2)

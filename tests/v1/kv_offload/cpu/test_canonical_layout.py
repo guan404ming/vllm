@@ -17,11 +17,12 @@ from vllm.v1.kv_offload.base import (
     GPULoadStoreSpec,
 )
 from vllm.v1.kv_offload.cpu.common import CPULoadStoreSpec
-from vllm.v1.kv_offload.cpu.endpoints.local import pin_mmap_region
+from vllm.v1.kv_offload.cpu.endpoints.local import LocalCPUEndpoint, pin_mmap_region
 from vllm.v1.kv_offload.cpu.platforms.factory import get_device_runtime
 from vllm.v1.kv_offload.cpu.rows import TensorRows
 from vllm.v1.kv_offload.cpu.shared_offload_region import SharedOffloadRegion
 from vllm.v1.kv_offload.cpu.worker import (
+    CPUOffloadingWorker,
     SingleDirectionOffloadingHandler,
     _build_copy_plan,
     _canonical_page_ids,
@@ -273,3 +274,32 @@ def test_cross_topology_roundtrip(writer_tp: int, reader_tp: int):
     finally:
         for region in regions:
             region.cleanup()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_canonical_load_preserves_four_byte_scales():
+    mapping = CanonicalPageMapping(128, 64, (CopyRun(0, 0, 4, 16, 4, 8),), 1, 0, True)
+    output = torch.zeros((1, 64), dtype=torch.int8, device="cuda")
+    caches = _make_kv_caches(output, mapping)
+    region = SharedOffloadRegion(
+        engine_id=str(uuid.uuid4()),
+        num_chunks=1,
+        rank=0,
+        unlink_owner=True,
+        kv_bytes_per_chunk=SharedOffloadRegion.BLOCK_SIZE_ALIGNMENT,
+        cpu_page_size=64,
+        registrar=get_device_runtime(),
+    )
+    worker = CPUOffloadingWorker(
+        LocalCPUEndpoint(caches, 1, 1, region, canonical_layout=True)
+    )
+    try:
+        data = torch.arange(128, dtype=torch.int8)
+        region.create_canonical_view(0, 128).copy_(data)
+        gpu = GPULoadStoreSpec([0], group_sizes=(1,), block_indices=(0,))
+        ptrs = resolve_device_pointers(gpu, caches)
+        assert worker.submit_load(0, CPULoadStoreSpec([0]), ptrs)
+        worker.wait({0})
+        assert torch.equal(output.cpu().view(16, 4), data.view(16, 8)[:, :4])
+    finally:
+        worker.shutdown()

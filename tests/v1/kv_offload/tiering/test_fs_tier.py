@@ -1437,7 +1437,9 @@ def test_canonical_fs_upgrade_isolates_legacy_files(
 ):
     """Rolling-upgrade peers cannot overwrite or delete the other format's files."""
     new_spec = _canonical_gqa_spec(2, layout)
-    old_spec = _canonical_gqa_spec(2, layout)
+    with monkeypatch.context() as patch:
+        patch.setattr(canonical_mapping, "CANONICAL_FORMAT_VERSION", 2)
+        old_spec = _canonical_gqa_spec(2, layout)
     tensors = [
         _page_aligned_zero_tensor(4, spec.kv_bytes_per_chunk, torch.uint8)
         for spec in (old_spec, new_spec)
@@ -1446,18 +1448,15 @@ def test_canonical_fs_upgrade_isolates_legacy_files(
     tensors[1][0].fill_(93)
     tiers = []
     try:
-        versions = (2, canonical_mapping.CANONICAL_FORMAT_VERSION)
-        for version, spec, tensor in zip(versions, (old_spec, new_spec), tensors):
-            with monkeypatch.context() as patch:
-                patch.setattr(canonical_mapping, "CANONICAL_FORMAT_VERSION", version)
-                tiers.append(
-                    FileSystemTierManager(
-                        offloading_spec=spec,
-                        parent_ctx=_parent_ctx(memoryview(tensor.numpy())),
-                        tier_type="fs",
-                        root_dir=str(tmp_path),
-                    )
+        for spec, tensor in zip((old_spec, new_spec), tensors):
+            tiers.append(
+                FileSystemTierManager(
+                    offloading_spec=spec,
+                    parent_ctx=_parent_ctx(memoryview(tensor.numpy())),
+                    tier_type="fs",
+                    root_dir=str(tmp_path),
                 )
+            )
         old, new = tiers
         # Each reader misses the other version's key; both files remain intact.
         for i, tier in enumerate(tiers):

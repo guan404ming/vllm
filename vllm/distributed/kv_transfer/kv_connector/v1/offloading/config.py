@@ -5,6 +5,7 @@
 from typing import TYPE_CHECKING
 
 from vllm.distributed.kv_transfer.kv_connector.v1.offloading.canonical_mapping import (
+    canonical_format_id,
     certify_canonical_layer,
 )
 from vllm.utils.math_utils import cdiv, round_up
@@ -19,7 +20,7 @@ from vllm.v1.core.single_type_kv_cache_manager import (
     FullAttentionManager,
     SlidingWindowManager,
 )
-from vllm.v1.kv_cache_interface import KVCacheGroupRole
+from vllm.v1.kv_cache_interface import KVCacheGroupRole, MLAAttentionSpec
 from vllm.v1.kv_offload.config import (
     OffloadingCacheConfig,
     OffloadingConfig,
@@ -254,6 +255,7 @@ def build_offloading_config(
     # group, qualifies; certification happens per layer at registration and
     # create_worker fails closed on this flag.
     is_parallelism_agnostic = False
+    canonical_format = None
     canonical_kv_replicas = 1
     if canonical_layout:
         replicated_layout = False
@@ -264,6 +266,15 @@ def build_offloading_config(
         total_kv_heads = vllm_config.model_config.get_total_num_kv_heads()
         raw_layout = vllm_config.cache_config.kv_cache_layout
         kv_cache_layout = raw_layout if isinstance(raw_layout, str) else None
+
+        if kv_cache_layout is not None:
+            canonical_format = canonical_format_id(kv_cache_layout)
+            if dcp_size > 1 and any(
+                isinstance(spec, MLAAttentionSpec) and spec.indexer_scale_bytes
+                for group in kv_cache_config.kv_cache_groups
+                for spec in group.kv_cache_specs.values()
+            ):
+                canonical_format += "-dsa-fp8"
 
         # Certify per layer, as the mapping derivation does. Shared CPU rows
         # use one canonical_kv_replicas divisor and need uniform writer counts
@@ -372,6 +383,7 @@ def build_offloading_config(
         ),
         replicated_layout=replicated_layout,
         canonical_layout=canonical_layout,
+        canonical_format=canonical_format,
         canonical_kv_replicas=canonical_kv_replicas,
         kv_cache_layout=vllm_config.cache_config.kv_cache_layout,
         default_num_blocks=default_num_blocks,

@@ -275,6 +275,16 @@ class LocalCPUEndpoint(CPUEndpoint):
             self._page_sizes = [
                 r.page_size_bytes for refs in kv_caches.group_data_refs for r in refs
             ]
+            if canonical_layout:
+                self._page_sizes.extend(
+                    {
+                        run.fragment_size
+                        for refs in self._layer_refs
+                        for ref in refs
+                        if ref.mapping is not None
+                        for run in ref.mapping.runs
+                    }
+                )
         except Exception:
             self.abort_startup_cleanup()
             raise
