@@ -206,8 +206,8 @@ class NoRoom(NamedTuple):
     """A set OffloadingManager.commit_hits() refuses because its keys do not
     all fit, though each one is present."""
 
-    # No hit that ends past this token position can fit.
-    max_position: int
+    # How many slots the set lacks.
+    num_missing_slots: int
 
 
 class LoadStoreSpec:
@@ -501,7 +501,7 @@ class OffloadingManager(ABC):
         Returns:
             The committed set, or a refusal that commits none of it. NoRoom
             means every key is present but they do not all fit, so the caller
-            looks up again below its position. None means a key cannot be
+            looks up again for a smaller set. None means a key cannot be
             served, so the caller prefills; a committed set is never empty, so
             an empty `keys` returns None.
 

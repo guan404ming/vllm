@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import time
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import (
     Callable,
@@ -1704,8 +1705,20 @@ class OffloadingConnectorScheduler(OffloadingParent):
             result = self._commit_load(req_status, num_hit_tokens, probe, inputs)
             if not isinstance(result, NoRoom):
                 return result
-            # No hit ending past this position can fit, so walk again below it.
-            cap = min(result.max_position - start, num_hit_tokens - 1)
+            # A hit that fits reads fewer keys by the slots this one lacks.
+            max_num_keys = (
+                self._num_keys_to_commit(req_status, end) - result.num_missing_slots
+            )
+            step = self.config.tokens_per_hash
+            ends = range(cdiv(start + 1, step) * step, end, step)
+            num_fitting = bisect_right(
+                ends,
+                max_num_keys,
+                key=lambda n: self._num_keys_to_commit(req_status, n),
+            )
+            if not num_fitting:
+                return 0
+            cap = ends[num_fitting - 1] - start
         return num_hit_tokens
 
     def _recommit_pending_plan(
@@ -1808,6 +1821,21 @@ class OffloadingConnectorScheduler(OffloadingParent):
                 num_chunks = cdiv(num_cached_tokens, group_config.tokens_per_chunk)
                 start_chunk_idx = max(start_chunk_idx, num_chunks - window)
             yield group_config, group_state, start_chunk_idx
+
+    def _num_keys_to_commit(
+        self, req_status: RequestOffloadState, num_cached_tokens: int
+    ) -> int:
+        """Return how many keys a load to num_cached_tokens reads."""
+        return sum(
+            max(
+                cdiv(num_cached_tokens, group_config.tokens_per_chunk)
+                - start_chunk_idx,
+                0,
+            )
+            for group_config, _, start_chunk_idx in self._load_ranges(
+                req_status, num_cached_tokens
+            )
+        )
 
     def _keys_to_commit(
         self, req_status: RequestOffloadState, num_cached_tokens: int

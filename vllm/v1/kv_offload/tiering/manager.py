@@ -1193,10 +1193,7 @@ class TieringOffloadingManager(OffloadingManager):
         num_chunks = self.primary_tier._num_chunks
         if len(wanted) > num_chunks:
             self._release_plan(req_id)
-            # A hit that reads this key reads more keys than the tier holds.
-            return self._no_room_from(
-                position_of, sorted(position_of.values())[num_chunks]
-            )
+            return NoRoom(len(wanted) - num_chunks)
         for key in [k for k in state.plan_sources if k not in wanted]:
             del state.plan_sources[key]
         # A key the re-commit dropped needs no protection or promotion.
@@ -1230,13 +1227,8 @@ class TieringOffloadingManager(OffloadingManager):
                 num_missing_slots = self._num_missing_slots(
                     len(promoted), num_pending_residents
                 )
-                refusal = (
-                    self._no_room(position_of, promoted, num_missing_slots)
-                    if num_missing_slots > 0
-                    else None
-                )
                 self._release_plan(req_id)
-                return refusal
+                return NoRoom(num_missing_slots) if num_missing_slots > 0 else None
         for tier_idx, key in to_promote:
             self._queue_promotion(tier_idx, key, position_of[key], req_context)
             state.plan_sources[key] = self.secondary_tiers[tier_idx].cache_hit_source
@@ -1466,40 +1458,6 @@ class TieringOffloadingManager(OffloadingManager):
             + num_pending_residents
             + len(self._unallocated_promotion_keys)
             - self.primary_tier.get_num_available_chunks()
-        )
-
-    def _no_room(
-        self,
-        position_of: Mapping[OffloadKey, int],
-        promoted: Collection[OffloadKey],
-        num_missing_slots: int,
-    ) -> NoRoom:
-        """The refusal for a set that lacks `num_missing_slots` primary slots.
-
-        A shorter hit still reads every key of the set that ends within it,
-        so walk back from the last key until the dropped keys free the missing
-        slots or nothing needs admission any more. A key frees a slot if the
-        set would promote it, a queued promotion would claim one for it, or
-        it is an evictable resident; a resident pinned anyway frees none.
-        """
-        gated = {*promoted, *position_of.keys() & self._unallocated_promotion_keys}
-        num_gated = len(gated)
-        for key in sorted(position_of, key=position_of.__getitem__, reverse=True):
-            if key in gated:
-                num_gated -= 1
-            elif not self.primary_tier.is_evictable(key):
-                continue
-            num_missing_slots -= 1
-            if num_missing_slots <= 0 or not num_gated:
-                break
-        return self._no_room_from(position_of, position_of[key])
-
-    @staticmethod
-    def _no_room_from(position_of: Mapping[OffloadKey, int], position: int) -> NoRoom:
-        """The refusal when no hit that reads a key ending at `position` or
-        later can fit: the hit may end where the key before those ends."""
-        return NoRoom(
-            max((p for p in position_of.values() if p < position), default=position - 1)
         )
 
     def _queue_promotion(

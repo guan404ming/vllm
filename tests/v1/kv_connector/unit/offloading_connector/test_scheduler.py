@@ -2610,8 +2610,8 @@ def test_commit_refusal_prefills_without_preparing_a_load():
 @pytest.mark.cpu_test
 def test_refused_commit_loads_the_primary_tier_hit():
     """A commit the manager refuses, for lack of room to promote its
-    secondary-tier chunks, is walked again below the position the refusal
-    names, down to the primary-tier hit."""
+    secondary-tier chunks, is walked again for a set smaller by the slots
+    the refusal names, down to the primary-tier hit."""
     scheduler = _make_partial_tail_scheduler()
     request, req_status = _make_anchored_partial_tail_request(
         scheduler, {}, num_tokens=46
@@ -2627,13 +2627,9 @@ def test_refused_commit_loads_the_primary_tier_hit():
         return LookupResult.MISS
 
     def commit_hits(keys, positions, req_context):
-        promoted = [
-            position
-            for key, position in zip(keys, positions)
-            if resident(key, req_context) is not LookupResult.HIT
-        ]
-        if promoted:
-            return NoRoom(min(promoted) - 1)
+        if any(resident(key, req_context) is not LookupResult.HIT for key in keys):
+            # The primary tier holds only the three resident chunks.
+            return NoRoom(len(keys) - 3)
         return CommittedHits(dict.fromkeys(keys, CacheHitSource.HOST), readable=True)
 
     manager = scheduler.manager
