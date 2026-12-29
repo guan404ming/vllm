@@ -39,6 +39,7 @@ from vllm.v1.kv_offload.base import (
     Locality,
     LookupResult,
     Medium,
+    NoRoom,
     OffloadingCounterMetadata,
     OffloadingEvent,
     OffloadingGaugeMetadata,
@@ -1310,7 +1311,9 @@ class TestTieringOffloadingManager:
         with patch.object(
             self.secondary_tier1, "lookup", wraps=self.secondary_tier1.lookup
         ) as lookup:
-            assert self.manager.commit_hits(keys, positions_for(keys), _CTX) is None
+            assert self.manager.commit_hits(keys, positions_for(keys), _CTX) == NoRoom(
+                80
+            )
             lookup.assert_not_called()
         assert not self.manager._pending_load_submissions
         fitting = keys[:5] + keys[:1]
@@ -1411,7 +1414,7 @@ class TestTieringOffloadingManager:
         self._start_request(other)
 
         assert self.manager.commit_hits(first, [16, 32, 48], _CTX) is not None
-        assert self.manager.commit_hits(second, [16, 32, 48], other) is None
+        assert self.manager.commit_hits(second, [16, 32, 48], other) == NoRoom(32)
         assert self.manager.commit_hits(second[:2], [16, 32], other) is not None
 
     def test_refused_recommit_drops_the_plans_queued_promotions(self, manager_setup):
@@ -1426,7 +1429,9 @@ class TestTieringOffloadingManager:
         self._start_request(other)
 
         assert self.manager.commit_hits(first, [16, 32, 48], _CTX) is not None
-        assert self.manager.commit_hits(combined, positions_for(combined), _CTX) is None
+        assert self.manager.commit_hits(
+            combined, positions_for(combined), _CTX
+        ) == NoRoom(80)
         assert (
             self.manager.commit_hits(more[:5], [16, 32, 48, 64, 80], other) is not None
         )
@@ -1447,7 +1452,7 @@ class TestTieringOffloadingManager:
         # The primary has 5 slots.
         assert self.manager.commit_hits(secondary, [16, 32, 48], _CTX) is not None
         plan = secondary + resident
-        assert self.manager.commit_hits(plan, positions_for(plan), waiter) is None
+        assert self.manager.commit_hits(plan, positions_for(plan), waiter) == NoRoom(80)
         plan = secondary + resident[:2]
         assert self.manager.commit_hits(plan, positions_for(plan), waiter) is not None
 
@@ -1496,7 +1501,9 @@ class TestTieringOffloadingManager:
 
         assert self.manager.commit_hits(first, [16, 32, 48], _CTX) is not None
         assert self.manager.commit_hits(first[:1], [16], other) is not None
-        assert self.manager.commit_hits(combined, positions_for(combined), _CTX) is None
+        assert self.manager.commit_hits(
+            combined, positions_for(combined), _CTX
+        ) == NoRoom(80)
         self._simulate_on_schedule_end()
         assert self.primary_tier.lookup([first[0]], other)[0] is not LookupResult.MISS
 
@@ -2552,7 +2559,7 @@ class TestTieringOffloadingManager:
         self.secondary_tier1.chunks[secondary] = True
 
         plan = [*residents, secondary]
-        assert self.manager.commit_hits(plan, positions_for(plan), _CTX) is None
+        assert self.manager.commit_hits(plan, positions_for(plan), _CTX) == NoRoom(64)
         assert not self.manager._pending_load_submissions
         assert self.manager._req_state[_CTX.req_id].commit_pins == set()
 
@@ -2596,7 +2603,9 @@ class TestTieringOffloadingManager:
         # Request B needs 2 distinct residents + 1 promotion. Together A and B
         # would require 3 + 1 + 2 + 1 = 7 > 5 slots, so B must not be admitted.
         plan_b = [*residents_b, secondary_b]
-        assert self.manager.commit_hits(plan_b, positions_for(plan_b), ctx_b) is None
+        assert self.manager.commit_hits(plan_b, positions_for(plan_b), ctx_b) == NoRoom(
+            32
+        )
         assert self.manager._req_state[ctx_b.req_id].commit_pins == set()
         assert secondary_b not in self.manager._inflight_promotion_keys
 
@@ -3265,10 +3274,9 @@ class TestTieringOffloadingManager:
         assert self.primary_tier.prepare_write(to_keys([60]), {}, other) is not None
 
         assert self.manager.lookup([resident], _CTX)[0] is LookupResult.HIT
-        assert (
-            self.manager.commit_hits([resident, *secondary], [16, 32, 48, 64, 80], _CTX)
-            is None
-        )
+        assert self.manager.commit_hits(
+            [resident, *secondary], [16, 32, 48, 64, 80], _CTX
+        ) == NoRoom(64)
         assert not self.manager._pending_load_submissions
         assert not self.manager._inflight_promotion_keys
         assert self.manager._req_state[_CTX.req_id].commit_pins == set()

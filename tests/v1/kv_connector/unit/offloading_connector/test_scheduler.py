@@ -149,6 +149,7 @@ from vllm.v1.kv_offload.base import (
     Locality,
     LookupResult,
     Medium,
+    NoRoom,
     OffloadingEvent,
     OffloadingKVEventsConfig,
     OffloadingManager,
@@ -2609,8 +2610,8 @@ def test_commit_refusal_prefills_without_preparing_a_load():
 @pytest.mark.cpu_test
 def test_refused_commit_loads_the_primary_tier_hit():
     """A commit the manager refuses, for lack of room to promote its
-    secondary-tier chunks, falls back to the primary-tier hit when no larger
-    boundary commits."""
+    secondary-tier chunks, is walked again below the position the refusal
+    names, down to the primary-tier hit."""
     scheduler = _make_partial_tail_scheduler()
     request, req_status = _make_anchored_partial_tail_request(
         scheduler, {}, num_tokens=46
@@ -2621,15 +2622,18 @@ def test_refused_commit_loads_the_primary_tier_hit():
     def lookup(key, req_context):
         if resident(key, req_context) is LookupResult.HIT:
             return LookupResult.HIT
-        if not req_context.load_tier_filter.allows(None, None):
-            return LookupResult.MISS
         if secondary(key, req_context) is LookupResult.HIT:
             return LookupResult.HIT_PENDING
         return LookupResult.MISS
 
     def commit_hits(keys, positions, req_context):
-        if any(resident(key, req_context) is not LookupResult.HIT for key in keys):
-            return None
+        promoted = [
+            position
+            for key, position in zip(keys, positions)
+            if resident(key, req_context) is not LookupResult.HIT
+        ]
+        if promoted:
+            return NoRoom(min(promoted) - 1)
         return CommittedHits(dict.fromkeys(keys, CacheHitSource.HOST), readable=True)
 
     manager = scheduler.manager
@@ -2638,15 +2642,11 @@ def test_refused_commit_loads_the_primary_tier_hit():
     commit.side_effect = commit_hits
 
     assert scheduler.get_num_new_matched_tokens(request, 0)[0] == 28
-    calls = commit.call_args_list
-    assert len(calls) >= 3, "expected a refusal, the floor and a bisection probe"
-    for attempt in calls:
+    refused, final = commit.call_args_list
+    for attempt in (refused, final):
         keys, positions, _ = attempt.args
         assert positions == [_end_token(scheduler, request, key) for key in keys]
-    refused, floor, final = calls[0], calls[1], calls[-1]
-    assert refused.args[2].load_tier_filter is TierFilter.ALL
-    assert floor.args[2].load_tier_filter == TierFilter(matchers=())
-    assert final.args[0] == floor.args[0]
+    assert len(refused.args[0]) > len(final.args[0])
     assert set(req_status.load_sources) == set(final.args[0])
 
 

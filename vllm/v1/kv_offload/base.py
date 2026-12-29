@@ -202,6 +202,14 @@ class CommittedHits(NamedTuple):
     readable: bool
 
 
+class NoRoom(NamedTuple):
+    """A set OffloadingManager.commit_hits() refuses because its keys do not
+    all fit, though each one is present."""
+
+    # No hit that ends past this token position can fit.
+    max_position: int
+
+
 class LoadStoreSpec:
     """Metadata that encapsulates information allowing a worker
     to load, and optionally also to store, blocks of KV data.
@@ -467,7 +475,7 @@ class OffloadingManager(ABC):
         keys: Sequence[OffloadKey],
         positions: Sequence[int],
         req_context: ReqContext,
-    ) -> CommittedHits | None:
+    ) -> CommittedHits | NoRoom | None:
         """Commit to reading `keys` after a converged `lookup`.
 
         The caller looks keys up first, then commits to the set it will read.
@@ -491,9 +499,11 @@ class OffloadingManager(ABC):
             req_context: per-request context (e.g. kv_transfer_params).
 
         Returns:
-            The committed set, or None if it cannot be committed. None means
-            the caller prefills; a committed set is never empty, so an empty
-            `keys` returns None.
+            The committed set, or a refusal that commits none of it. NoRoom
+            means every key is present but they do not all fit, so the caller
+            looks up again below its position. None means a key cannot be
+            served, so the caller prefills; a committed set is never empty, so
+            an empty `keys` returns None.
 
         """
         pass
