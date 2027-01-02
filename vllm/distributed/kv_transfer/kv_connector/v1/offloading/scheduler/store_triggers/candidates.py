@@ -201,7 +201,7 @@ def select_store_candidates(
             positions.append((abs_chunk_idx + 1) * group_config.tokens_per_chunk)
             new_offload_key_chunks.append(KeyChunk(config_group_idx, abs_chunk_idx))
             num_selected += 1
-            if num_selected == max_chunks and not group_config.frees_running_blocks:
+            if num_selected == max_chunks:
                 group_store_ranges[-1] = (start_chunk_idx, abs_chunk_idx + 1)
                 break
 
