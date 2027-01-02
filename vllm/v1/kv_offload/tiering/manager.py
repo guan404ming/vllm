@@ -119,8 +119,6 @@ class RequestState:
     skip_cascade_tiers: set[int] | None = None
     pending_cascade_keys: list[OffloadKey] = field(default_factory=list)
     pending_cascade_positions: dict[OffloadKey, int] = field(default_factory=dict)
-    # Hit chunks that the store threshold declined until this request.
-    first_admitted_hit_keys: set[OffloadKey] = field(default_factory=set)
     # Committed plan's key -> source map, populated only by commit_hits().
     plan_sources: dict[OffloadKey, CacheHitSource] = field(default_factory=dict)
     # Pins held on readable chunks of the committed plan: taken by the commit,
@@ -323,14 +321,6 @@ class CPUPrimaryTierOffloadingManager(CPUOffloadingManager):
             record_stored=True,
             drain=drain,
         )
-
-    def first_admitted(self, keys: Iterable[OffloadKey]) -> list[OffloadKey]:
-        """The keys whose offer count reached the store threshold with this
-        request. No earlier offer stored them."""
-        counts = self.counts
-        if counts is None:
-            return []
-        return [key for key in keys if counts.get(key) == self.store_threshold]
 
     def prepare_write(
         self,
@@ -1942,10 +1932,6 @@ class TieringOffloadingManager(OffloadingManager):
 
         if primary_result.keys_to_store:
             state.pending_primary_store_keys += len(primary_result.keys_to_store)
-            if trigger is StoreTrigger.ON_HIT:
-                state.first_admitted_hit_keys.update(
-                    self.primary_tier.first_admitted(primary_result.keys_to_store)
-                )
             # A queued promotion skips a key this store writes, so the store
             # holds that key's slot instead.
             self._unallocated_promotion_keys.difference_update(
@@ -2088,6 +2074,7 @@ class TieringOffloadingManager(OffloadingManager):
             # Each participating tier gets its own pin for the async transfer.
             skip_tiers = state.skip_cascade_tiers
             position_of = None
+            first_stored = self.primary_tier.take_declined(stored)
             for tier_idx, tier in enumerate(self.secondary_tiers):
                 if skip_tiers is not None and tier_idx in skip_tiers:
                     continue
@@ -2098,9 +2085,7 @@ class TieringOffloadingManager(OffloadingManager):
                     state.request_level_tiers is None
                     or tier_idx not in state.request_level_tiers
                 ):
-                    tier_keys = [
-                        key for key in stored if key in state.first_admitted_hit_keys
-                    ]
+                    tier_keys = first_stored
                     if not tier_keys:
                         continue
                 if not self._should_store_to_tier(tier, len(tier_keys)):

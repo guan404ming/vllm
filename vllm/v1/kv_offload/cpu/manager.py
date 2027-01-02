@@ -154,6 +154,8 @@ class CPUOffloadingManager(OffloadingManager):
         self.counts: OrderedDict[OffloadKey, int] | None = (
             OrderedDict() if store_threshold >= 2 else None
         )
+        # Tracked keys that the store threshold declined and no store took since.
+        self._declined_keys: set[OffloadKey] = set()
 
     @property
     def invalidation_epoch(self) -> int:
@@ -331,9 +333,19 @@ class CPUOffloadingManager(OffloadingManager):
             if len(self.counts) >= self.max_tracker_size:
                 if num_unprotected == 0:
                     continue
-                self.counts.popitem(last=False)
+                self._declined_keys.discard(self.counts.popitem(last=False)[0])
                 num_unprotected -= 1
             self.counts[key] = 1
+
+    def take_declined(self, keys: Iterable[OffloadKey]) -> list[OffloadKey]:
+        """Forget and return the keys that the store threshold declined and no
+        store took since."""
+        declined = self._declined_keys
+        if not declined:
+            return []
+        taken = [key for key in keys if key in declined]
+        declined.difference_update(taken)
+        return taken
 
     def _get_request_cache_access(self, req_context: ReqContext) -> _RequestCacheAccess:
         state = self._request_accesses.get(req_context.req_id)
@@ -664,9 +676,13 @@ class CPUOffloadingManager(OffloadingManager):
             if apply_threshold:
                 admitted_keys: list[OffloadKey] = []
                 for key in keys_to_store:
-                    if self.counts.get(key, 0) >= self.store_threshold:
+                    count = self.counts.get(key, 0)
+                    if count >= self.store_threshold:
                         admitted_keys.append(key)
-                    elif key not in state.counted_keys:
+                        continue
+                    if count:
+                        self._declined_keys.add(key)
+                    if key not in state.counted_keys:
                         self.stores_skipped_in_current_batch += 1
                 keys_to_store = admitted_keys
             state.counted_keys.update(keys)
