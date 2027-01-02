@@ -115,6 +115,7 @@ class OnComputeStoreHandler(StoreTriggerHandler):
 
     @override
     def on_request_restarted(self, req_id: ReqId) -> None:
+        self._declined.discard(req_id)
         # Keep the progress: on_request_admitted() lowers it to the next hit.
         self._forget_drain(req_id)
 
@@ -291,11 +292,12 @@ class OnComputeStoreHandler(StoreTriggerHandler):
         sink: StoreJobSink,
     ) -> None:
         """Offer a running request's next chunks. After a pass that the tier
-        declined, offer one chunk first, and the rest once the tier takes it."""
+        declined, offer the first chunk's tokens, and the rest once the tier
+        takes them."""
         req_id = req_status.req.request_id
         if req_id in self._declined:
             result = self._offer(
-                req_status, scheduler_output, sink, drain=False, max_chunks=1
+                req_status, scheduler_output, sink, drain=False, probe=True
             )
             if not (result.done or result.progressed):
                 return
@@ -311,7 +313,7 @@ class OnComputeStoreHandler(StoreTriggerHandler):
         sink: StoreJobSink,
         *,
         drain: bool,
-        max_chunks: int | None = None,
+        probe: bool = False,
     ) -> _OfferResult:
         """Offer the request's next chunks and make their store job.
 
@@ -332,7 +334,7 @@ class OnComputeStoreHandler(StoreTriggerHandler):
             scheduler_output,
             req_status,
             next_idxs,
-            max_chunks=max_chunks,
+            probe=probe,
         )
         result = self._store_candidates(
             req_status, next_idxs, candidates, sink, drain=drain

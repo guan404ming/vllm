@@ -231,6 +231,28 @@ def test_declined_hit_chunks_are_offered_again(request_runner, async_scheduling)
     assert offers == [[0, 1, 2], [0], [0], [1, 2], [1], [2]]
 
 
+def test_offer_after_declined_pass_starts_with_the_same_tokens_of_each_group(
+    request_runner,
+):
+    """After a declined pass, the first offer must not move the sliding-window
+    group ahead of the full-attention prefix."""
+    runner = _make_runner(request_runner, 8)
+    offers: list[list[int]] = []
+
+    def prepare_store(keys, positions, req_context, trigger, **_):
+        offers.append(list(positions))
+        return generate_store_output(keys) if len(offers) > 1 else None
+
+    runner.manager.prepare_store.side_effect = prepare_store
+    runner.new_request([1] * 25)
+    _finish(runner)
+    assert offers == [
+        [8, 16, 24, 4, 8, 12, 16, 20, 24],
+        [8, 4, 8],
+        [16, 24, 12, 16, 20, 24],
+    ]
+
+
 @pytest.mark.parametrize("async_scheduling", [True, False])
 def test_declined_hit_chunks_are_drained_after_finish(request_runner, async_scheduling):
     """The manager hears that the request finished only after the drain."""

@@ -7232,11 +7232,12 @@ def test_swa_retry_keeps_internal_null_block_in_store_spec(request_runner):
         generate_store_output(keys)
     )
     output = runner.scheduler.schedule()
-    [job] = output.kv_connector_metadata.store_jobs.values()
+    probe, job = output.kv_connector_metadata.store_jobs.values()
     assert isinstance(job.src_spec, GPULoadStoreSpec)
-    assert job.src_spec.block_ids.tolist() == state.block_ids[:9]
-    assert job.src_spec.group_sizes == [9]
-    assert job.src_spec.block_indices == [0]
+    assert probe.src_spec.block_ids.tolist() == state.block_ids[:3]
+    assert job.src_spec.block_ids.tolist() == state.block_ids[3:9]
+    assert job.src_spec.group_sizes == [6]
+    assert job.src_spec.block_indices == [3]
 
 
 @pytest.mark.parametrize("copy_completes_in_step", [True, False])
@@ -10680,8 +10681,10 @@ def test_shared_sliding_window_block_survives_delayed_store(
     assert metadata.store_jobs
     a_stores = [job for job in metadata.store_jobs.values() if job.req_id == "0"]
     assert a_stores
-    assert isinstance(a_stores[0].src_spec, GPULoadStoreSpec)
-    assert {bid for _, bid in shared}.issubset(a_stores[0].src_spec.block_ids.tolist())
+    assert all(isinstance(job.src_spec, GPULoadStoreSpec) for job in a_stores)
+    assert {bid for _, bid in shared}.issubset(
+        bid for job in a_stores for bid in job.src_spec.block_ids.tolist()
+    )
     runner.scheduler.update_from_output(
         output,
         create_model_runner_output(

@@ -61,7 +61,7 @@ def select_store_candidates(
     start_chunk_idxs: Sequence[int],
     *,
     num_hit_tokens: int | None = None,
-    max_chunks: int | None = None,
+    probe: bool = False,
 ) -> StoreCandidates | None:
     """Select the computed chunks of a request, from the given chunk of each group.
 
@@ -72,8 +72,8 @@ def select_store_candidates(
         start_chunk_idxs: for each group, the first chunk that the trigger did
             not store yet.
         num_hit_tokens: select only chunks of this cache hit, if given.
-        max_chunks: select at most this many chunks of each group that keeps
-            its running blocks, if given.
+        probe: select only the first chunk, and the chunks of each group that
+            end within its tokens.
 
     Returns:
         Return None only for a running request when no group can advance.
@@ -116,6 +116,7 @@ def select_store_candidates(
     positions: list[int] = []
     new_offload_key_chunks: list[KeyChunk] = []
     group_store_ranges: list[tuple[int, int]] = []
+    max_position: int | None = None
 
     reachable_boundaries = store_boundaries(config, req)
     if num_hit_tokens is not None:
@@ -179,7 +180,6 @@ def select_store_candidates(
                 reachable_boundaries=reachable_boundaries,
             )
 
-        num_selected = 0
         for abs_chunk_idx in iter_store_chunks(
             config,
             group_config,
@@ -197,13 +197,15 @@ def select_store_candidates(
                     for b in range(blocks_per_chunk)
                 ):
                     continue
-            new_offload_keys.append(group_state.offload_keys[abs_chunk_idx])
-            positions.append((abs_chunk_idx + 1) * group_config.tokens_per_chunk)
-            new_offload_key_chunks.append(KeyChunk(config_group_idx, abs_chunk_idx))
-            num_selected += 1
-            if num_selected == max_chunks:
-                group_store_ranges[-1] = (start_chunk_idx, abs_chunk_idx + 1)
+            position = (abs_chunk_idx + 1) * group_config.tokens_per_chunk
+            if max_position is not None and position > max_position:
+                group_store_ranges[-1] = (start_chunk_idx, abs_chunk_idx)
                 break
+            new_offload_keys.append(group_state.offload_keys[abs_chunk_idx])
+            positions.append(position)
+            new_offload_key_chunks.append(KeyChunk(config_group_idx, abs_chunk_idx))
+            if probe and max_position is None:
+                max_position = position
 
     return StoreCandidates(
         new_offload_keys,
