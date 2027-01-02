@@ -119,6 +119,8 @@ class RequestState:
     skip_cascade_tiers: set[int] | None = None
     pending_cascade_keys: list[OffloadKey] = field(default_factory=list)
     pending_cascade_positions: dict[OffloadKey, int] = field(default_factory=dict)
+    # Hit chunks that the store threshold declined until this request.
+    first_admitted_hit_keys: set[OffloadKey] = field(default_factory=set)
     # Committed plan's key -> source map, populated only by commit_hits().
     plan_sources: dict[OffloadKey, CacheHitSource] = field(default_factory=dict)
     # Pins held on readable chunks of the committed plan: taken by the commit,
@@ -321,6 +323,14 @@ class CPUPrimaryTierOffloadingManager(CPUOffloadingManager):
             record_stored=True,
             drain=drain,
         )
+
+    def first_admitted(self, keys: Iterable[OffloadKey]) -> list[OffloadKey]:
+        """The keys whose offer count reached the store threshold with this
+        request. No earlier offer stored them."""
+        counts = self.counts
+        if counts is None:
+            return []
+        return [key for key in keys if counts.get(key) == self.store_threshold]
 
     def prepare_write(
         self,
@@ -1932,6 +1942,10 @@ class TieringOffloadingManager(OffloadingManager):
 
         if primary_result.keys_to_store:
             state.pending_primary_store_keys += len(primary_result.keys_to_store)
+            if trigger is StoreTrigger.ON_HIT:
+                state.first_admitted_hit_keys.update(
+                    self.primary_tier.first_admitted(primary_result.keys_to_store)
+                )
             # A queued promotion skips a key this store writes, so the store
             # holds that key's slot instead.
             self._unallocated_promotion_keys.difference_update(
@@ -2077,18 +2091,23 @@ class TieringOffloadingManager(OffloadingManager):
             for tier_idx, tier in enumerate(self.secondary_tiers):
                 if skip_tiers is not None and tier_idx in skip_tiers:
                     continue
-                # An earlier request computed a hit's chunks, so only a
-                # request-level tier takes them.
+                tier_keys = stored
+                # An earlier request computed a hit's chunks, so a tier that is
+                # not request-level takes only the ones no offer stored.
                 if trigger is StoreTrigger.ON_HIT and (
                     state.request_level_tiers is None
                     or tier_idx not in state.request_level_tiers
                 ):
-                    continue
-                if not self._should_store_to_tier(tier, len(stored)):
+                    tier_keys = [
+                        key for key in stored if key in state.first_admitted_hit_keys
+                    ]
+                    if not tier_keys:
+                        continue
+                if not self._should_store_to_tier(tier, len(tier_keys)):
                     continue
                 if position_of is None:
                     position_of = key_positions(keys, positions)
-                self._store_to_tier(tier_idx, stored, position_of, req_context)
+                self._store_to_tier(tier_idx, tier_keys, position_of, req_context)
 
         # Note: The async transfers are now in flight. Their completion is
         # tracked via get_finished_jobs() / _maybe_process_finished_jobs().

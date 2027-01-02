@@ -5450,6 +5450,21 @@ def test_store_threshold_applies_to_stores_and_not_to_promotions():
     assert list(job.keys) == [promoted]
 
 
+def test_store_threshold_cascades_the_hit_it_admits_first():
+    """The threshold declined the compute offer of an earlier request, so no
+    tier has the chunk that a hit stores first."""
+    mgr, sec = _make_hint_tiering(2, store_threshold=2)
+    keys = to_keys([1])
+    for i, trigger in enumerate((StoreTrigger.ON_COMPUTE, StoreTrigger.ON_HIT)):
+        ctx = ReqContext(f"store-{i}")
+        mgr.on_new_request(ctx)
+        output = mgr.prepare_store(keys, [16], ctx, trigger=trigger)
+        assert output is not None
+        assert output.keys_to_store == keys * i
+    mgr.complete_store(keys, [16], ctx, trigger=trigger, success=True)
+    assert [list(job.keys) for job in sec.submitted_stores] == [keys]
+
+
 def test_store_threshold_admits_a_request_level_store(monkeypatch):
     """A request-level tier gets the resident and the new chunks."""
     trigger = StoreTrigger.ON_COMPUTE
