@@ -277,10 +277,8 @@ def test_resumed_request_offers_its_declined_chunks_as_computed(request_runner):
     assert stored == {_ON_HIT: [], _ON_COMPUTE: [0, 1, 2]}
 
 
-def test_hit_decode_chunks_are_offered_as_computed(request_runner):
-    """With offload_prompt_only, a turn does not offer its decode chunks. The
-    next turn hits them on the GPU. A tier that takes only computed chunks
-    still needs them."""
+def _decode_turn_runner(request_runner) -> tuple[RequestRunner, list[int]]:
+    """A runner that records the chunks of each ON_COMPUTE offer."""
     runner = _make_runner(
         request_runner, None, extra_config_overrides={"offload_prompt_only": True}
     )
@@ -292,13 +290,49 @@ def test_hit_decode_chunks_are_offered_as_computed(request_runner):
         return generate_store_output(keys)
 
     runner.manager.prepare_store.side_effect = prepare_store
+    return runner, offers
+
+
+def test_hit_decode_chunks_are_offered_as_computed(request_runner):
+    """With offload_prompt_only, a turn does not offer its decode chunks. The
+    next turn hits them on the GPU, here in the step that finishes the turn.
+    A tier that takes only computed chunks still needs them."""
+    runner, offers = _decode_turn_runner(request_runner)
+    next_turns = [[1] * 16 + [2] * 16 + [3] * 16]
+
+    def start_next_turn():
+        if not runner.scheduler.requests and next_turns:
+            runner.new_request(next_turns.pop())
+
+    runner.new_request([1] * 16)
+    runner._run(
+        decoded_tokens=[2] * 16 + [EOS_TOKEN_ID, 0, EOS_TOKEN_ID],
+        complete_transfers=True,
+        post_step_fn=start_next_turn,
+    )
+    assert offers == [0, 1, 2, 3, 4, 5]
+
+
+def test_hit_decode_chunks_stay_new_until_a_store_takes_them(request_runner):
+    """A request that ends before the manager takes the decode chunks it hits
+    leaves them for the next request."""
+    runner, offers = _decode_turn_runner(request_runner)
     runner.new_request([1] * 16)
     runner._run(decoded_tokens=[2] * 16 + [EOS_TOKEN_ID], complete_transfers=True)
+    prepare_store = runner.manager.prepare_store.side_effect
+
+    prompt = [1] * 16 + [2] * 16 + [3] * 4
+    runner.manager.prepare_store.side_effect = lambda *args, **kwargs: None
+    runner.new_request(prompt)
+    runner._run(decoded_tokens=[0], complete_transfers=True)
+    runner.scheduler.finish_requests(str(runner.req_id), RequestStatus.FINISHED_ABORTED)
+    runner._run(decoded_tokens=[], complete_transfers=True)
     assert offers == [0, 1]
 
-    runner.new_request([1] * 16 + [2] * 16 + [3] * 16)
+    runner.manager.prepare_store.side_effect = prepare_store
+    runner.new_request(prompt)
     _finish(runner)
-    assert offers == [0, 1, 2, 3, 4, 5]
+    assert offers == [0, 1, 2, 3]
 
 
 def test_preempted_hit_is_not_stored_from_freed_blocks(request_runner):

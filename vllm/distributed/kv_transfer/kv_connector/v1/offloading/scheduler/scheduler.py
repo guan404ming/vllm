@@ -3128,6 +3128,8 @@ class OffloadingConnectorScheduler(OffloadingParent):
             # callbacks.
             req_status.freeze_context()
             self._finished_unfinalized_req_ids.add(request.request_id)
+            for handler in self._store_handlers.values():
+                handler.on_request_finished(req_status)
 
             self._maybe_observe_lookup_async_delay(req_status)
 

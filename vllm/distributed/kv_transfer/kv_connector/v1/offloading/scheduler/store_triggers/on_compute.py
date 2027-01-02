@@ -28,6 +28,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.scheduler.store_tri
 from vllm.distributed.kv_transfer.kv_connector.v1.offloading.scheduler.store_triggers.candidates import (  # noqa: E501
     StoreCandidates,
     add_store_job,
+    committed_num_tokens,
     decode_alignment,
     final_swa_tail_start_chunk,
     select_store_candidates,
@@ -110,7 +111,6 @@ class OnComputeStoreHandler(StoreTriggerHandler):
                 idx = min(next_idxs[i], len(keys))
                 while idx and keys[idx - 1] in self._unoffered_keys:
                     idx -= 1
-                    del self._unoffered_keys[keys[idx]]
                     next_idxs[i] = idx
         # A preempted request can hit chunks that it computed itself and that
         # were declined. They are still new.
@@ -118,6 +118,29 @@ class OnComputeStoreHandler(StoreTriggerHandler):
             next_idxs = [min(pair) for pair in zip(previous, next_idxs, strict=True)]
         self._next_stored_chunk_idxs[req_id] = next_idxs
         self._next_offer_tokens.pop(req_id, None)
+
+    @override
+    def on_request_finished(self, req_status: RequestOffloadState) -> None:
+        # With offload_prompt_only, the decode chunks of a turn are past its
+        # offload limit. The next turn hits them as prompt chunks.
+        req = req_status.req
+        num_tokens = committed_num_tokens(req, req.num_computed_tokens)
+        num_offered_tokens = req_status.num_offloadable_tokens(num_tokens)
+        for group_config, group_state in zip(
+            self._config.kv_group_configs, req_status.group_states
+        ):
+            if group_config.requires_cow_source:
+                continue
+            keys = group_state.offload_keys
+            for chunk_idx in range(
+                req_status.storable_chunks(
+                    group_config, group_state, num_offered_tokens
+                ),
+                req_status.storable_chunks(group_config, group_state, num_tokens),
+            ):
+                self._unoffered_keys[keys[chunk_idx]] = None
+        while len(self._unoffered_keys) > _MAX_UNOFFERED_KEYS:
+            self._unoffered_keys.popitem(last=False)
 
     @override
     def on_request_removed(self, req_id: ReqId) -> None:
@@ -159,6 +182,7 @@ class OnComputeStoreHandler(StoreTriggerHandler):
         self._draining.clear()
         self._dropped_chunks.clear()
         self._drain_declines.clear()
+        self._unoffered_keys.clear()
 
     def _forget_drain(self, req_id: ReqId) -> None:
         self._draining.discard(req_id)
@@ -205,8 +229,6 @@ class OnComputeStoreHandler(StoreTriggerHandler):
         finished_boundary_state_offloads = {}
         for req_id in scheduler_output.finished_req_ids or ():
             req_status = req_states.get(req_id)
-            if req_status is not None:
-                self._remember_unoffered(req_status)
             if req_status is not None and req_status.finished_boundary_state_offloads:
                 finished_boundary_state_offloads[req_id] = (
                     req_status.finished_boundary_state_offloads
@@ -220,26 +242,6 @@ class OnComputeStoreHandler(StoreTriggerHandler):
                 sink,
                 finished_source=True,
             )
-
-    def _remember_unoffered(self, req_status: RequestOffloadState) -> None:
-        """Remember the computed chunks past the request's offload limit.
-        With offload_prompt_only, these are the decode chunks of a turn. The
-        next turn hits them as prompt chunks."""
-        num_tokens = req_status.req.num_computed_tokens
-        num_offered_tokens = req_status.num_offloadable_tokens(num_tokens)
-        for group_config, group_state in zip(
-            self._config.kv_group_configs, req_status.group_states
-        ):
-            keys = group_state.offload_keys
-            for chunk_idx in range(
-                req_status.storable_chunks(
-                    group_config, group_state, num_offered_tokens
-                ),
-                req_status.storable_chunks(group_config, group_state, num_tokens),
-            ):
-                self._unoffered_keys[keys[chunk_idx]] = None
-        while len(self._unoffered_keys) > _MAX_UNOFFERED_KEYS:
-            self._unoffered_keys.popitem(last=False)
 
     def _build_chunk_jobs(
         self,
@@ -408,6 +410,13 @@ class OnComputeStoreHandler(StoreTriggerHandler):
                 logger.warning("Request %s: cannot store chunks", req_id)
                 sink.record_allocation_failure()
             return _OfferResult(False, dropped)
+
+        if self._unoffered_keys:
+            # The manager took these offers, so a later hit of them is not new.
+            retried = set(store_output.keys_to_retry)
+            for key in new_offload_keys:
+                if key not in retried:
+                    self._unoffered_keys.pop(key, None)
 
         if store_output.keys_to_retry:
             # Each group's range ends at its first chunk to retry, which is

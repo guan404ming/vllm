@@ -42,6 +42,11 @@ class OnHitStoreHandler(OnComputeStoreHandler):
         self._hits: dict[ReqId, int] = {}
 
     @override
+    def on_request_finished(self, req_status: RequestOffloadState) -> None:
+        # Only ON_COMPUTE offers a chunk as computed.
+        return
+
+    @override
     def on_request_removed(self, req_id: ReqId) -> None:
         self._hits.pop(req_id, None)
         super().on_request_removed(req_id)

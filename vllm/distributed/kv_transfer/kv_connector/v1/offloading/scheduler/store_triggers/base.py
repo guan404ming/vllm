@@ -141,6 +141,15 @@ class StoreTriggerHandler(ABC):
         """
         return
 
+    def on_request_finished(self, req_status: RequestOffloadState) -> None:
+        """Called when a request finishes, before its blocks are freed.
+
+        Args:
+            req_status: the finished request.
+
+        """
+        return
+
     def on_request_removed(self, req_id: ReqId) -> None:
         """Called after the scheduler removes the state of a request.
 
