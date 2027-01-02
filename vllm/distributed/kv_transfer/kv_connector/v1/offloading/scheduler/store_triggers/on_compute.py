@@ -43,9 +43,9 @@ logger = init_logger(__name__)
 # count. If nothing can free room, abandon the drain on that pass even
 # without a completion.
 _MAX_DRAIN_DECLINES = 64
-# The chunks past the offload limit that are remembered for a later hit. Older
+# The chunks that no store took that are remembered for a later hit. Older
 # ones are forgotten, and a hit then leaves them out of the chunk-level tiers.
-_MAX_UNOFFERED_KEYS = 65536
+_MAX_UNSTORED_KEYS = 65536
 
 
 class _OfferResult(NamedTuple):
@@ -87,8 +87,8 @@ class OnComputeStoreHandler(StoreTriggerHandler):
         self._dropped_chunks: dict[ReqId, set[tuple[int, int]]] = {}
         # Per draining request, consecutive passes that made no store job.
         self._drain_declines: dict[ReqId, int] = {}
-        # Chunks that finished requests computed past their offload limit.
-        self._unoffered_keys: OrderedDict[OffloadKey, None] = OrderedDict()
+        # Chunks that finished requests computed and no store took.
+        self._unstored_keys: OrderedDict[OffloadKey, None] = OrderedDict()
 
     @override
     def on_request_admitted(
@@ -104,12 +104,12 @@ class OnComputeStoreHandler(StoreTriggerHandler):
             num_hit_tokens // group_config.tokens_per_chunk
             for group_config in self._config.kv_group_configs
         ]
-        # A hit can end in chunks that no request offered. They are still new.
-        if self._unoffered_keys:
+        # A hit can end in chunks that no store took. They are still new.
+        if self._unstored_keys:
             for i, group_state in enumerate(req_status.group_states):
                 keys = group_state.offload_keys
                 idx = min(next_idxs[i], len(keys))
-                while idx and keys[idx - 1] in self._unoffered_keys:
+                while idx and keys[idx - 1] in self._unstored_keys:
                     idx -= 1
                     next_idxs[i] = idx
         # A preempted request can hit chunks that it computed itself and that
@@ -121,26 +121,27 @@ class OnComputeStoreHandler(StoreTriggerHandler):
 
     @override
     def on_request_finished(self, req_status: RequestOffloadState) -> None:
-        # With offload_prompt_only, the decode chunks of a turn are past its
-        # offload limit. The next turn hits them as prompt chunks.
+        # No store took the computed chunks from the cursor on. They are the
+        # declined chunks and, with offload_prompt_only, the decode chunks of
+        # a turn. The next turn hits them as prompt chunks.
         req = req_status.req
+        next_idxs = self._next_stored_chunk_idxs.get(req.request_id)
+        if next_idxs is None:
+            return
         num_tokens = committed_num_tokens(req, req.num_computed_tokens)
-        num_offered_tokens = req_status.num_offloadable_tokens(num_tokens)
-        for group_config, group_state in zip(
-            self._config.kv_group_configs, req_status.group_states
+        for group_config, group_state, next_idx in zip(
+            self._config.kv_group_configs, req_status.group_states, next_idxs
         ):
             if group_config.requires_cow_source:
                 continue
             keys = group_state.offload_keys
             for chunk_idx in range(
-                req_status.storable_chunks(
-                    group_config, group_state, num_offered_tokens
-                ),
+                next_idx,
                 req_status.storable_chunks(group_config, group_state, num_tokens),
             ):
-                self._unoffered_keys[keys[chunk_idx]] = None
-        while len(self._unoffered_keys) > _MAX_UNOFFERED_KEYS:
-            self._unoffered_keys.popitem(last=False)
+                self._unstored_keys[keys[chunk_idx]] = None
+        while len(self._unstored_keys) > _MAX_UNSTORED_KEYS:
+            self._unstored_keys.popitem(last=False)
 
     @override
     def on_request_removed(self, req_id: ReqId) -> None:
@@ -182,7 +183,7 @@ class OnComputeStoreHandler(StoreTriggerHandler):
         self._draining.clear()
         self._dropped_chunks.clear()
         self._drain_declines.clear()
-        self._unoffered_keys.clear()
+        self._unstored_keys.clear()
 
     def _forget_drain(self, req_id: ReqId) -> None:
         self._draining.discard(req_id)
@@ -411,12 +412,12 @@ class OnComputeStoreHandler(StoreTriggerHandler):
                 sink.record_allocation_failure()
             return _OfferResult(False, dropped)
 
-        if self._unoffered_keys:
+        if self._unstored_keys:
             # The manager took these offers, so a later hit of them is not new.
             retried = set(store_output.keys_to_retry)
             for key in new_offload_keys:
                 if key not in retried:
-                    self._unoffered_keys.pop(key, None)
+                    self._unstored_keys.pop(key, None)
 
         if store_output.keys_to_retry:
             # Each group's range ends at its first chunk to retry, which is

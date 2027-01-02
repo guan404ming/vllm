@@ -315,13 +315,13 @@ def test_hit_decode_chunks_are_offered_as_computed(request_runner):
 
 def test_hit_decode_chunks_stay_new_until_a_store_takes_them(request_runner):
     """A request that ends before the manager takes the decode chunks it hits
-    leaves them for the next request."""
+    and its own prompt chunk leaves them for the next request."""
     runner, offers = _decode_turn_runner(request_runner)
     runner.new_request([1] * 16)
     runner._run(decoded_tokens=[2] * 16 + [EOS_TOKEN_ID], complete_transfers=True)
     prepare_store = runner.manager.prepare_store.side_effect
 
-    prompt = [1] * 16 + [2] * 16 + [3] * 4
+    prompt = [1] * 16 + [2] * 16 + [3] * 12
     runner.manager.prepare_store.side_effect = lambda *args, **kwargs: None
     runner.new_request(prompt)
     runner._run(decoded_tokens=[0], complete_transfers=True)
@@ -332,7 +332,7 @@ def test_hit_decode_chunks_stay_new_until_a_store_takes_them(request_runner):
     runner.manager.prepare_store.side_effect = prepare_store
     runner.new_request(prompt)
     _finish(runner)
-    assert offers == [0, 1, 2, 3]
+    assert offers == [0, 1, 2, 3, 4]
 
 
 def test_preempted_hit_is_not_stored_from_freed_blocks(request_runner):
